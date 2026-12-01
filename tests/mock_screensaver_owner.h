@@ -18,6 +18,7 @@
 #ifndef TESTS_MOCK_SCREENSAVER_OWNER_H
 #define TESTS_MOCK_SCREENSAVER_OWNER_H
 
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -38,7 +39,7 @@ struct MockScreenSaverOwner
 {
   typedef std::shared_ptr<MockScreenSaverOwner> Ptr;
 
-  MockScreenSaverOwner(std::string const& name)
+  MockScreenSaverOwner(std::string const& name, GBusNameOwnerFlags owner_flags = G_BUS_NAME_OWNER_FLAGS_NONE)
     : locks(0)
     , owns_name(false)
     , owner_id_(0)
@@ -65,7 +66,11 @@ struct MockScreenSaverOwner
     object_ = std::make_shared<glib::DBusObject>(INTROSPECTION_XML, "org.gnome.ScreenSaver");
     object_->SetMethodsCallsHandler([this] (std::string const& method, GVariant* parameters) -> GVariant* {
       if (method == "Lock")
+      {
         ++locks;
+        if (on_lock)
+          on_lock();
+      }
       else if (method == "SetActive")
         set_active.push_back(glib::Variant(parameters).GetBool());
 
@@ -73,7 +78,7 @@ struct MockScreenSaverOwner
     });
     object_->Register(connection_, "/org/gnome/ScreenSaver");
 
-    owner_id_ = g_bus_own_name_on_connection(connection_, name.c_str(), G_BUS_NAME_OWNER_FLAGS_NONE,
+    owner_id_ = g_bus_own_name_on_connection(connection_, name.c_str(), owner_flags,
       [] (GDBusConnection*, const gchar*, gpointer data) {
         static_cast<MockScreenSaverOwner*>(data)->owns_name = true;
       }, nullptr, this, nullptr);
@@ -105,6 +110,7 @@ struct MockScreenSaverOwner
   }
 
   unsigned locks;
+  std::function<void()> on_lock;
   std::vector<bool> set_active;
   bool owns_name;
 

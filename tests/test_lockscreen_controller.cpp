@@ -37,6 +37,7 @@ using namespace testing;
 #include "mock_key_grabber.h"
 #include "mock_screensaver_owner.h"
 #include "test_mock_session_manager.h"
+#include "test_standalone_wm.h"
 #include "test_uscreen_mock.h"
 #include "test_utils.h"
 
@@ -404,11 +405,28 @@ TEST_F(TestLockScreenControllerOtherLocker, OwnerUnblankingCancelsTheLock)
 TEST_F(TestLockScreenControllerOtherLocker, IdleIsIgnoredWhileTheSessionIsLocked)
 {
   SetLogindLockedHint(true);
+  Utils::WaitUntilMSec([this] { return owner->locks == 1; });
 
   session_manager->presence_status_changed.emit(true);
 
   Utils::WaitForTimeoutMSec(300);
   EXPECT_TRUE(owner->set_active.empty());
+  EXPECT_EQ(1u, owner->locks);
+}
+
+TEST_F(TestLockScreenControllerOtherLocker, LockedSessionIsLockedThroughTheOwner)
+{
+  SetLogindLockedHint(true);
+  Utils::WaitUntilMSec([this] { return owner->locks == 1; });
+  EXPECT_EQ(1u, owner->locks);
+  EXPECT_TRUE(controller.shields_.empty());
+}
+
+TEST_F(TestLockScreenControllerOtherLocker, UnlockedSessionIsNotLockedThroughTheOwner)
+{
+  SetLogindLockedHint(false);
+
+  Utils::WaitForTimeoutMSec(300);
   EXPECT_EQ(0u, owner->locks);
 }
 
@@ -559,6 +577,191 @@ TEST_F(TestLockScreenControllerOtherLocker, ScreenSaverActivationWhileUnknownIsR
   session_manager->screensaver_requested.emit(true);
   Utils::WaitUntilMSec([this] { return owner->set_active.size() == 1; });
   EXPECT_FALSE(controller.blank_window_);
+}
+
+
+// Unity owns org.gnome.Test.ScreenSaver; another screen locker replaces it.
+struct TestLockScreenControllerReplaced : Test
+{
+  TestLockScreenControllerReplaced()
+    : animation_controller(tick_source)
+    , session_manager(std::make_shared<NiceMock<session::MockManager>>())
+    , key_grabber(std::make_shared<key::MockGrabber::Nice>())
+    , dbus_manager(std::make_shared<TestLockScreenControllerOtherLocker::TestDBusManager>(session_manager))
+    , systemd_wrapper(std::make_shared<SystemdWrapper>())
+    , upstart_wrapper(std::make_shared<UpstartWrapper>())
+    , shield_factory(std::make_shared<ShieldFactoryMock>())
+    , controller(dbus_manager, session_manager, key_grabber, systemd_wrapper, upstart_wrapper, shield_factory)
+    , locked_hint(false)
+    , logind_session_ready(false)
+    , wrote_locked_hint(false)
+  {
+    lockscreen_settings.lock_on_blank = true;
+    lockscreen_settings.lock_delay = 0;
+
+    session_manager->logind_locked_hint.SetGetterFunction([this] { return locked_hint; });
+    session_manager->logind_session_ready.SetGetterFunction([this] { return logind_session_ready; });
+    session_manager->wrote_locked_hint.SetGetterFunction([this] { return wrote_locked_hint; });
+
+    Utils::WaitUntilMSec([this] { return dbus_manager->name_state() == DBusManager::NameState::OWNER; });
+  }
+
+  void Replace()
+  {
+    owner = std::make_shared<MockScreenSaverOwner>("org.gnome.Test.ScreenSaver", G_BUS_NAME_OWNER_FLAGS_REPLACE);
+    Utils::WaitUntilMSec([this] { return dbus_manager->name_state() == DBusManager::NameState::OTHER; });
+  }
+
+  void OwnerWritesLockedHint()
+  {
+    locked_hint = true;
+    session_manager->logind_locked_hint.changed.emit(true);
+  }
+
+  // Unity's lock stays pending while something else holds the screen grab.
+  void StartPendingLock()
+  {
+    wm->SetScreenGrabbed(true);
+    session_manager->prompt_lock_requested.emit();
+    Utils::WaitForTimeoutMSec(100);
+    ASSERT_TRUE(controller.shields_.empty());
+  }
+
+  nux::NuxTimerTickSource tick_source;
+  nux::animation::AnimationController animation_controller;
+
+  MockUScreen uscreen;
+  unity::input::Monitor im;
+  unity::dash::Style dash_style;
+  unity::panel::Style panel_style;
+  unity::lockscreen::Settings lockscreen_settings;
+  testwrapper::StandaloneWM wm;
+  MockScreenSaverOwner::Ptr owner;
+  session::MockManager::Ptr session_manager;
+  key::MockGrabber::Ptr key_grabber;
+  DBusManager::Ptr dbus_manager;
+  unity::SystemdWrapper::Ptr systemd_wrapper;
+  unity::UpstartWrapper::Ptr upstart_wrapper;
+
+  ShieldFactoryMock::Ptr shield_factory;
+  TestLockScreenController::ControllerWrap controller;
+  bool locked_hint;
+  bool logind_session_ready;
+  bool wrote_locked_hint;
+};
+
+TEST_F(TestLockScreenControllerReplaced, LockedUnityKeepsItsShields)
+{
+  session_manager->lock_requested.emit();
+  Utils::WaitUntilMSec([this] { return controller.shields_.size() == 1; });
+
+  Replace();
+
+  Utils::WaitForTimeoutMSec(300);
+  EXPECT_EQ(1u, controller.shields_.size());
+  EXPECT_EQ(0u, owner->locks);
+  EXPECT_TRUE(session_manager->writes_locked_hint());
+}
+
+TEST_F(TestLockScreenControllerReplaced, LockedUnityForwardsNothing)
+{
+  session_manager->lock_requested.emit();
+  Utils::WaitUntilMSec([this] { return controller.shields_.size() == 1; });
+  Replace();
+
+  session_manager->lock_requested.emit();
+  session_manager->prompt_lock_requested.emit();
+  session_manager->presence_status_changed.emit(true);
+
+  Utils::WaitForTimeoutMSec(300);
+  EXPECT_EQ(0u, owner->locks);
+  EXPECT_TRUE(owner->set_active.empty());
+  EXPECT_EQ(1u, controller.shields_.size());
+}
+
+// Only a LockedHint change that comes after the forwarded Lock confirms it,
+// never the value the hint had when Unity forwarded it.
+TEST_F(TestLockScreenControllerReplaced, PendingLockBecomesTheOwnersLock)
+{
+  StartPendingLock();
+  Replace();
+  Utils::WaitUntilMSec([this] { return owner->locks == 1; });
+  EXPECT_EQ(1u, owner->locks);
+
+  wm->SetScreenGrabbed(false);
+  Utils::WaitForTimeoutMSec(300);
+  EXPECT_TRUE(controller.shields_.empty());
+
+  OwnerWritesLockedHint();
+  Utils::WaitForTimeoutMSec(2500);
+  EXPECT_TRUE(controller.shields_.empty());
+  EXPECT_FALSE(controller.blank_window_);
+  EXPECT_EQ(1u, owner->locks);
+}
+
+TEST_F(TestLockScreenControllerReplaced, BlankWithoutLockDoesNotConfirm)
+{
+  StartPendingLock();
+  Replace();
+  Utils::WaitUntilMSec([this] { return owner->locks == 1; });
+  wm->SetScreenGrabbed(false);
+
+  owner->EmitActiveChanged(true);
+
+  Utils::WaitUntilMSec([this] { return controller.shields_.size() == 1; }, true, 3000);
+  EXPECT_EQ(1u, controller.shields_.size());
+  EXPECT_TRUE(session_manager->writes_locked_hint());
+}
+
+TEST_F(TestLockScreenControllerReplaced, ActiveOwnerConfirmsWithTheHint)
+{
+  StartPendingLock();
+  Replace();
+  owner->EmitActiveChanged(true);
+  Utils::WaitUntilMSec([this] { return owner->locks == 1; });
+  wm->SetScreenGrabbed(false);
+
+  OwnerWritesLockedHint();
+  Utils::WaitForTimeoutMSec(2500);
+  EXPECT_TRUE(controller.shields_.empty());
+}
+
+TEST_F(TestLockScreenControllerReplaced, OwnerExitingBeforeConfirmingLeavesUnitysLock)
+{
+  StartPendingLock();
+  Replace();
+  Utils::WaitUntilMSec([this] { return owner->locks == 1; });
+
+  owner->Exit();
+  Utils::WaitUntilMSec([this] { return dbus_manager->name_state() == DBusManager::NameState::OWNER; });
+  wm->SetScreenGrabbed(false);
+
+  Utils::WaitUntilMSec([this] { return controller.shields_.size() == 1; });
+  EXPECT_EQ(1u, controller.shields_.size());
+}
+
+TEST_F(TestLockScreenControllerReplaced, LegacyWhileLockIsPendingLocks)
+{
+  StartPendingLock();
+  lockscreen_settings.use_legacy = true;
+  ASSERT_EQ(DBusManager::NameState::OTHER, dbus_manager->name_state());
+  wm->SetScreenGrabbed(false);
+
+  Utils::WaitUntilMSec([this] { return controller.shields_.size() == 1; }, true, 3000);
+  EXPECT_EQ(1u, controller.shields_.size());
+  EXPECT_TRUE(session_manager->writes_locked_hint());
+}
+
+TEST_F(TestLockScreenControllerReplaced, OwnHintIsNotForwarded)
+{
+  locked_hint = true;
+  wrote_locked_hint = true;
+  logind_session_ready = true;
+
+  Replace();
+
+  Utils::WaitForTimeoutMSec(300);
+  EXPECT_EQ(0u, owner->locks);
 }
 
 } // lockscreen

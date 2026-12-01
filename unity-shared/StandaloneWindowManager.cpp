@@ -93,6 +93,7 @@ StandaloneWindowManager::StandaloneWindowManager()
   , in_show_desktop_(false)
   , scale_active_(false)
   , scale_active_for_group_(false)
+  , screen_grabbed_(false)
   , is_any_window_moving_(false)
   , current_desktop_(0)
   , viewport_size_(2, 2)
@@ -467,7 +468,7 @@ bool StandaloneWindowManager::ScaleWindowGroup(std::vector<Window> const& window
 
 bool StandaloneWindowManager::IsScreenGrabbed() const
 {
-  return false;
+  return screen_grabbed_;
 }
 
 bool StandaloneWindowManager::IsViewPortSwitchStarted() const
@@ -669,10 +670,16 @@ void StandaloneWindowManager::ResetStatus()
   in_show_desktop_ = false;
   scale_active_ = false;
   scale_active_for_group_ = false;
+  screen_grabbed_ = false;
   is_any_window_moving_ = false;
   current_desktop_ = 0;
   viewport_size_ = {2, 2};
   current_vp_ = {0, 0};
+}
+
+void StandaloneWindowManager::SetScreenGrabbed(bool screen_grabbed)
+{
+  screen_grabbed_ = screen_grabbed;
 }
 
 void StandaloneWindowManager::SetScaleActiveForGroup(bool scale_active_for_group)

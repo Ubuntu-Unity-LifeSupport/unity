@@ -209,6 +209,49 @@ TEST_F(TestScreenSaverDBusManager, WritesLockedHintOnlyAsOwner)
   EXPECT_FALSE(session_manager->writes_locked_hint());
 }
 
+TEST_F(TestScreenSaverDBusManager, ReplacingLockerTakesTheName)
+{
+  Utils::WaitUntilMSec([this] { return sc_dbus_manager->name_state() == DBusManager::NameState::OWNER; });
+
+  MockScreenSaverOwner owner("org.gnome.Test.ScreenSaver", G_BUS_NAME_OWNER_FLAGS_REPLACE);
+  EXPECT_TRUE(owner.owns_name);
+  Utils::WaitUntilMSec([this] { return sc_dbus_manager->name_state() == DBusManager::NameState::OTHER; });
+  EXPECT_EQ(DBusManager::NameState::OTHER, sc_dbus_manager->name_state());
+  EXPECT_FALSE(session_manager->writes_locked_hint());
+
+  owner.Exit();
+  Utils::WaitUntilMSec([this] { return sc_dbus_manager->name_state() == DBusManager::NameState::OWNER; });
+  EXPECT_EQ(DBusManager::NameState::OWNER, sc_dbus_manager->name_state());
+}
+
+TEST_F(TestScreenSaverDBusManager, WritesLockedHintForItsOwnLock)
+{
+  Utils::WaitUntilMSec([this] { return sc_dbus_manager->name_state() == DBusManager::NameState::OWNER; });
+  session_manager->is_locked = true;
+
+  MockScreenSaverOwner owner("org.gnome.Test.ScreenSaver", G_BUS_NAME_OWNER_FLAGS_REPLACE);
+  Utils::WaitUntilMSec([this] { return sc_dbus_manager->name_state() == DBusManager::NameState::OTHER; });
+  EXPECT_TRUE(session_manager->writes_locked_hint());
+
+  session_manager->is_locked = false;
+  EXPECT_FALSE(session_manager->writes_locked_hint());
+
+  session_manager->is_locked = true;
+  EXPECT_TRUE(session_manager->writes_locked_hint());
+}
+
+TEST_F(TestScreenSaverDBusManager, LegacyWritesLockedHintOnlyForUnitysLock)
+{
+  lockscreen_settings.use_legacy = true;
+  EXPECT_FALSE(session_manager->writes_locked_hint());
+
+  session_manager->is_locked = true;
+  EXPECT_TRUE(session_manager->writes_locked_hint());
+
+  session_manager->is_locked = false;
+  EXPECT_FALSE(session_manager->writes_locked_hint());
+}
+
 TEST_F(TestScreenSaverDBusManager, LeavingLegacyRequestsTheNameAgain)
 {
   Utils::WaitUntilMSec([this] { return sc_dbus_manager->name_state() == DBusManager::NameState::OWNER; });

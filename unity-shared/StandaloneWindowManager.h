@@ -177,6 +177,7 @@ public:
   void SetScaleActiveForGroup(bool scale_active_for_group);
   void SetExpoActive(bool expo_active);
   void SetCurrentDesktop(unsigned desktop_id);
+  void SetScreenGrabbed(bool screen_grabbed);
 
   void SetWorkareaGeometry(nux::Geometry const& geo);
 
@@ -192,6 +193,7 @@ private:
   bool in_show_desktop_;
   bool scale_active_;
   bool scale_active_for_group_;
+  bool screen_grabbed_;
   bool is_any_window_moving_;
   unsigned current_desktop_;
   nux::Size viewport_size_;
