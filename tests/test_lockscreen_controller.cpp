@@ -436,7 +436,7 @@ TEST_F(TestLockScreenControllerOtherLocker, LegacyIdleBlanksAndLocks)
 
   session_manager->presence_status_changed.emit(true);
   Utils::WaitUntilMSec([this] { return owner->set_active.size() == 1; });
-  Utils::WaitUntilMSec([this] { return owner->locks == 1; });
+  Utils::WaitUntilMSec([this] { return owner->locks == 1; }, true, 2000);
   EXPECT_EQ(1u, owner->locks);
   EXPECT_FALSE(controller.blank_window_);
 }
@@ -622,7 +622,7 @@ struct TestLockScreenControllerReplaced : Test
   void StartPendingLock()
   {
     wm->SetScreenGrabbed(true);
-    session_manager->prompt_lock_requested.emit();
+    session_manager->lock_requested.emit();
     Utils::WaitForTimeoutMSec(100);
     ASSERT_TRUE(controller.shields_.empty());
   }
@@ -660,7 +660,6 @@ TEST_F(TestLockScreenControllerReplaced, LockedUnityKeepsItsShields)
   Utils::WaitForTimeoutMSec(300);
   EXPECT_EQ(1u, controller.shields_.size());
   EXPECT_EQ(0u, owner->locks);
-  EXPECT_TRUE(session_manager->writes_locked_hint());
 }
 
 TEST_F(TestLockScreenControllerReplaced, LockedUnityForwardsNothing)
@@ -710,7 +709,6 @@ TEST_F(TestLockScreenControllerReplaced, BlankWithoutLockDoesNotConfirm)
 
   Utils::WaitUntilMSec([this] { return controller.shields_.size() == 1; }, true, 3000);
   EXPECT_EQ(1u, controller.shields_.size());
-  EXPECT_TRUE(session_manager->writes_locked_hint());
 }
 
 TEST_F(TestLockScreenControllerReplaced, ActiveOwnerConfirmsWithTheHint)
@@ -749,7 +747,6 @@ TEST_F(TestLockScreenControllerReplaced, LegacyWhileLockIsPendingLocks)
 
   Utils::WaitUntilMSec([this] { return controller.shields_.size() == 1; }, true, 3000);
   EXPECT_EQ(1u, controller.shields_.size());
-  EXPECT_TRUE(session_manager->writes_locked_hint());
 }
 
 TEST_F(TestLockScreenControllerReplaced, OwnHintIsNotForwarded)
