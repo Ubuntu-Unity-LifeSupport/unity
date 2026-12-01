@@ -79,6 +79,9 @@ private:
   bool IsDelegating() const;
   void CallScreenSaver(std::string const& method, GVariant* parameters = nullptr);
   void LockOnTakeover();
+  void ForwardLockOnOther();
+  void ForwardPendingLock();
+  void OnLogindLockedHintChanged(bool locked);
 
   void OnNameStateChanged();
   void OnLogindLockRequested();
@@ -122,6 +125,8 @@ private:
   bool pending_prompt_lock_;
   bool pending_screensaver_;
   bool lock_on_takeover_;
+  bool forward_lock_on_other_;
+  bool lock_forwarded_;
 
   glib::DBusProxy::Ptr owner_proxy_;
 
@@ -134,6 +139,7 @@ private:
   glib::Source::UniquePtr screensaver_activation_timeout_;
   glib::Source::UniquePtr screensaver_post_lock_timeout_;
   glib::Source::UniquePtr delegated_lock_timeout_;
+  glib::Source::UniquePtr lock_confirm_timeout_;
 };
 
 }

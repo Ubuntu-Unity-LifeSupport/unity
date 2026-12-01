@@ -77,6 +77,7 @@ DBusManager::Impl::Impl(DBusManager* manager, session::Manager::Ptr const& sessi
   manager_->active.changed.connect(sigc::hide(sigc::mem_fun(this, &DBusManager::Impl::UpdateActive)));
   // The blank window alone is not the lock: a locked session counts as active too.
   session_->is_locked.changed.connect(sigc::hide(sigc::mem_fun(this, &DBusManager::Impl::UpdateActive)));
+  session_->is_locked.changed.connect(sigc::hide(sigc::mem_fun(this, &DBusManager::Impl::SyncWritesLockedHint)));
   UpdateActive();
 
   // This is a workaround we use to fallback to use gnome-screensaver if the screen reader is enabled
@@ -121,7 +122,9 @@ void DBusManager::Impl::EnsureService()
     {
       SetNameState(NameState::UNKNOWN);
       server_ = std::make_shared<glib::DBusServer>(test_mode_ ? dbus::TEST_NAME : dbus::NAME,
-                                                   G_BUS_TYPE_SESSION, G_BUS_NAME_OWNER_FLAGS_REPLACE);
+                                                   G_BUS_TYPE_SESSION,
+                                                   static_cast<GBusNameOwnerFlags>(G_BUS_NAME_OWNER_FLAGS_REPLACE |
+                                                                                   G_BUS_NAME_OWNER_FLAGS_ALLOW_REPLACEMENT));
       server_->name_acquired.connect([this] {
         LOG_WARN(logger) << "Unity's lockscreen is the screen locker: it owns " << server_->Name();
         SetNameState(NameState::OWNER);
@@ -149,13 +152,19 @@ void DBusManager::Impl::EnsureService()
 
 void DBusManager::Impl::SetNameState(NameState state)
 {
-  session_->writes_locked_hint = (state == NameState::OWNER);
+  session_->writes_locked_hint = (state == NameState::OWNER || session_->is_locked());
 
   if (state == name_state_)
     return;
 
   name_state_ = state;
   manager_->name_state.changed.emit(state);
+}
+
+// Unity reports its own lock whoever owns the name.
+void DBusManager::Impl::SyncWritesLockedHint()
+{
+  session_->writes_locked_hint = (name_state_ == NameState::OWNER || session_->is_locked());
 }
 
 bool DBusManager::Impl::IsActive() const

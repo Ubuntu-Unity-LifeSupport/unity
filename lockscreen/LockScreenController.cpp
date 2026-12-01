@@ -43,6 +43,7 @@ namespace
 const unsigned int IDLE_FADE_DURATION = 10000;
 const unsigned int LOCK_FADE_DURATION = 400;
 const unsigned int POST_LOCK_SCREENSAVER_WAIT = 2;
+const unsigned int LOCK_CONFIRM_TIMEOUT = 2000;
 const std::string SYSTEMD_LOCK_TARGET = "unity-screen-locked.target";
 
 class BlankWindow : public nux::BaseWindow
@@ -83,6 +84,8 @@ Controller::Controller(DBusManager::Ptr const& dbus_manager,
   , pending_prompt_lock_(false)
   , pending_screensaver_(false)
   , lock_on_takeover_(false)
+  , forward_lock_on_other_(false)
+  , lock_forwarded_(false)
 {
   auto* uscreen = UScreen::GetDefault();
   uscreen_connection_ = uscreen->changed.connect([this] (int, std::vector<nux::Geometry> const& monitors) {
@@ -119,6 +122,8 @@ Controller::Controller(DBusManager::Ptr const& dbus_manager,
   dbus_manager_->name_state.changed.connect(sigc::hide(sigc::mem_fun(this, &Controller::OnNameStateChanged)));
   session_manager_->logind_lock_requested.connect(sigc::mem_fun(this, &Controller::OnLogindLockRequested));
   session_manager_->logind_session_ready.changed.connect(sigc::hide(sigc::mem_fun(this, &Controller::LockOnTakeover)));
+  session_manager_->logind_session_ready.changed.connect(sigc::hide(sigc::mem_fun(this, &Controller::ForwardLockOnOther)));
+  session_manager_->logind_locked_hint.changed.connect(sigc::mem_fun(this, &Controller::OnLogindLockedHintChanged));
   session_manager_->screensaver_requested.connect(sigc::mem_fun(this, &Controller::OnScreenSaverActivationRequest));
   session_manager_->lock_requested.connect(sigc::bind(sigc::mem_fun(this, &Controller::OnLockRequested), false));
   session_manager_->prompt_lock_requested.connect(sigc::bind(sigc::mem_fun(this, &Controller::OnLockRequested), true));
@@ -440,6 +445,20 @@ void Controller::OnNameStateChanged()
     LockOnTakeover();
   }
 
+  if (state == DBusManager::NameState::OTHER)
+  {
+    if (lockscreen_timeout_ && !lock_forwarded_)
+      ForwardPendingLock();
+
+    forward_lock_on_other_ = true;
+    ForwardLockOnOther();
+  }
+  else if (lock_forwarded_)
+  {
+    lock_forwarded_ = false;
+    lock_confirm_timeout_.reset();
+  }
+
   if (state != DBusManager::NameState::UNKNOWN)
   {
     if (pending_screensaver_)
@@ -470,6 +489,52 @@ void Controller::LockOnTakeover()
     session_manager_->PromptLockScreen();
 }
 
+// The owner did not lock the session left locked by an earlier Unity.
+void Controller::ForwardLockOnOther()
+{
+  if (!forward_lock_on_other_ || !session_manager_->logind_session_ready())
+    return;
+
+  forward_lock_on_other_ = false;
+
+  if (dbus_manager_->name_state() == DBusManager::NameState::OTHER && !IsLocked() && !lock_forwarded_ &&
+      session_manager_->logind_locked_hint() && !session_manager_->wrote_locked_hint())
+  {
+    CallScreenSaver("Lock");
+  }
+}
+
+// A lock Unity has not finished becomes the new owner's lock, once the owner
+// reports it in logind's LockedHint; until then Unity keeps its blank window.
+void Controller::ForwardPendingLock()
+{
+  lock_forwarded_ = true;
+  lock_confirm_timeout_.reset(new glib::Timeout(LOCK_CONFIRM_TIMEOUT, [this] {
+    lock_forwarded_ = false;
+    lock_confirm_timeout_.reset();
+    return false;
+  }));
+
+  owner_proxy_->CallBegin("Lock", nullptr, [this] (GVariant*, glib::Error const& err) {
+    if (err && lock_forwarded_)
+    {
+      lock_forwarded_ = false;
+      lock_confirm_timeout_.reset();
+    }
+  });
+}
+
+void Controller::OnLogindLockedHintChanged(bool locked)
+{
+  if (!locked || !lock_forwarded_)
+    return;
+
+  lock_forwarded_ = false;
+  lock_confirm_timeout_.reset();
+  lockscreen_timeout_.reset();
+  HideBlankWindow();
+}
+
 void Controller::OnLogindLockRequested()
 {
   // Another locker gets logind's Lock itself.
@@ -481,6 +546,12 @@ void Controller::OnLogindLockRequested()
 
 void Controller::OnLockRequested(bool prompt)
 {
+  if (IsLocked())
+  {
+    LOG_DEBUG(logger) << "Failed to lock screen: the screen is already locked.";
+    return;
+  }
+
   if (IsDelegating())
   {
     CallScreenSaver("Lock");
@@ -490,12 +561,6 @@ void Controller::OnLockRequested(bool prompt)
   if (dbus_manager_->name_state() == DBusManager::NameState::UNKNOWN)
   {
     pending_prompt_lock_ = true;
-    return;
-  }
-
-  if (IsLocked())
-  {
-    LOG_DEBUG(logger) << "Failed to lock screen: the screen is already locked.";
     return;
   }
 
@@ -509,6 +574,9 @@ void Controller::OnLockRequested(bool prompt)
   prompt_activation_ = prompt;
 
   lockscreen_timeout_.reset(new glib::Timeout(30, [this] {
+    if (lock_forwarded_)
+      return true;
+
     bool grabbed_by_blank = (blank_window_ && blank_window_->OwnsKeyboardGrab());
 
     if (!grabbed_by_blank && WindowManager::Default().IsScreenGrabbed())
@@ -542,7 +610,7 @@ void Controller::OnPresenceStatusChanged(bool is_idle)
   {
     delegated_lock_timeout_.reset();
 
-    if (!is_idle || session_manager_->logind_locked_hint())
+    if (!is_idle || IsLocked() || session_manager_->logind_locked_hint())
       return;
 
     owner_was_active_ = false;

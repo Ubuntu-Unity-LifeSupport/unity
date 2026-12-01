@@ -36,6 +36,7 @@ struct DBusManager::Impl : sigc::trackable
   void UpdateActive();
   void EnsureService();
   void SetNameState(NameState);
+  void SyncWritesLockedHint();
 
   DBusManager* manager_;
   session::Manager::Ptr session_;
