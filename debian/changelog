@@ -1,3 +1,20 @@
+unity (7.7.1+26.04.20260306-0ubuntu3+unity15) resolute; urgency=medium
+
+  * lockscreen: Unity owns org.gnome.ScreenSaver with ALLOW_REPLACEMENT, so
+    a screen locker started after Unity (light-locker) takes the name over
+    whatever the start order, and Unity becomes the locker again when it
+    goes away. A lock Unity shows keeps its shields and logind's LockedHint
+    until the user unlocks it, whoever owns the name; while it is up no
+    lock or blank is forwarded. A lock still pending when Unity loses the
+    name becomes the new owner's once logind reports it locked, or Unity's
+    own after 2 s. A LockedHint left by an earlier Unity is locked through
+    the owner.
+  * UnityCore: the session manager reports logind LockedHint changes and
+    whether Unity wrote the current hint; DBusServer logs a name lost by a
+    replaceable owner at INFO.
+
+ -- Ubuntu Unity Life Support <mihail.rozshko@gmail.com>  Tue, 01 Dec 2026 18:41:33 +0000
+
 unity (7.7.1+26.04.20260306-0ubuntu3+unity14) resolute; urgency=medium
 
   * lockscreen: while another connection owns org.gnome.ScreenSaver (the
