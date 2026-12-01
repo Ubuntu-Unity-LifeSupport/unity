@@ -47,6 +47,8 @@ public:
   // logind's LockedHint for this session, valid once logind_session_ready.
   nux::ROProperty<bool> logind_session_ready;
   nux::ROProperty<bool> logind_locked_hint;
+  // Unity's last LockedHint write was "locked".
+  nux::ROProperty<bool> wrote_locked_hint;
 
   virtual std::string RealName() const = 0;
   virtual std::string UserName() const = 0;

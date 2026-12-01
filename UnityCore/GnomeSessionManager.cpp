@@ -282,6 +282,14 @@ void GnomeManager::Impl::SetupLogin1Proxy(std::string const& session_path)
     return login_proxy_->GetProperty("LockedHint").GetBool();
   });
 
+  login_proxy_->ConnectProperty("LockedHint", [this] (GVariant* variant) {
+    manager_->logind_locked_hint.changed.emit(glib::Variant(variant).GetBool());
+  });
+
+  manager_->wrote_locked_hint.SetGetterFunction([this] {
+    return locked_hint_written_ && locked_hint_set_;
+  });
+
   login_proxy_->connected.connect([this] {
     manager_->logind_session_ready.changed.emit(true);
   });
