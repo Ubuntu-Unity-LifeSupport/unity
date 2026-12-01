@@ -515,11 +515,13 @@ struct DBusServer::Impl
     , name_(name)
     , name_owned_(false)
     , owner_name_(0)
+    , allows_replacement_(false)
   {}
 
   Impl(DBusServer* server, std::string const& name, GBusType bus_type, GBusNameOwnerFlags flags)
     : Impl(server, name)
   {
+    allows_replacement_ = (flags & G_BUS_NAME_OWNER_FLAGS_ALLOW_REPLACEMENT);
     owner_name_ = g_bus_own_name(bus_type, name.c_str(), flags,
       [] (GDBusConnection* conn, const gchar*, gpointer data)
       {
@@ -542,7 +544,10 @@ struct DBusServer::Impl
       {
         auto self = static_cast<DBusServer::Impl*>(data);
 
-        LOG_ERROR(logger_s) << "DBus name lost '" << name << "'";
+        if (self->allows_replacement_)
+          LOG_INFO(logger_s) << "DBus name lost '" << name << "'";
+        else
+          LOG_ERROR(logger_s) << "DBus name lost '" << name << "'";
 
         self->name_owned_ = false;
         self->server_->name_lost.emit();
@@ -678,6 +683,7 @@ struct DBusServer::Impl
   std::string name_;
   bool name_owned_;
   guint owner_name_;
+  bool allows_replacement_;
   glib::Cancellable cancellable_;
   glib::Object<GDBusConnection> connection_;
   std::vector<DBusObject::Ptr> objects_;
