@@ -16,8 +16,61 @@ compiz_profile="ubuntu"
 settings_profile="unity"
 supports_3d=true
 
-if ! /usr/lib/nux/unity_support_test -p; then
-  supports_3d=false
+# The GLX probe blocks while the X server's VT is not active (a restart while
+# the session is locked through another VT would time out): probe once per X
+# server and reuse the result on restarts.
+x_server_id() {
+  local display_nr pid
+  display_nr=${DISPLAY#*:}
+  display_nr=${display_nr%%.*}
+  pid=$(tr -d ' ' 2>/dev/null < "/tmp/.X$display_nr-lock") || return 1
+  [ -n "$pid" ] && [ -r "/proc/$pid/stat" ] || return 1
+  echo "$(cat /proc/sys/kernel/random/boot_id) $DISPLAY $pid $(awk '{print $22}' "/proc/$pid/stat")"
+}
+
+support_cache="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/unity/compiz-supports-3d"
+x_id=$(x_server_id || true)
+# The session is locked and no screen locker owns org.gnome.ScreenSaver, or
+# this cannot be determined.
+unity_lock_lost() {
+  local session hint
+  session=$(loginctl show-user "$(id -un)" -p Display --value 2>/dev/null) || return 0
+  [ -n "$session" ] || return 0
+  hint=$(loginctl show-session "$session" -p LockedHint --value 2>/dev/null) || return 0
+  [ "$hint" = no ] && return 1
+  ! gdbus call --session -d org.freedesktop.DBus -o /org/freedesktop/DBus \
+      -m org.freedesktop.DBus.NameHasOwner org.gnome.ScreenSaver 2>/dev/null | grep -q true
+}
+
+cached=
+if unity_lock_lost; then
+  # Keep the previous behaviour (UNITY-20261201-010).
+  if ! /usr/lib/nux/unity_support_test -p; then
+    supports_3d=false
+  fi
+  x_id=
+  cached=$supports_3d
+fi
+if [ -z "$cached" ] && [ -n "$x_id" ] && [ -r "$support_cache" ]; then
+  read -r cached_id_boot cached_id_display cached_id_pid cached_id_start cached < "$support_cache" || true
+  if [ "$cached_id_boot $cached_id_display $cached_id_pid $cached_id_start" != "$x_id" ] ||
+     { [ "$cached" != true ] && [ "$cached" != false ]; }; then
+    cached=
+  fi
+fi
+
+if [ -n "$cached" ]; then
+  supports_3d=$cached
+else
+  rc=0
+  timeout -k 5 30 /usr/lib/nux/unity_support_test -p || rc=$?
+  [ $rc -eq 0 ] || supports_3d=false
+  # Only "supported" (0) and "not supported" (1) are results of the probe.
+  if [ -n "$x_id" ] && { [ $rc -eq 0 ] || [ $rc -eq 1 ]; }; then
+    mkdir -p "${support_cache%/*}" 2>/dev/null &&
+      echo "$x_id $supports_3d" > "$support_cache.tmp" 2>/dev/null &&
+      mv -f "$support_cache.tmp" "$support_cache" 2>/dev/null || true
+  fi
 fi
 
 if [ "$UNITY_LOW_GFX_MODE" != 0 ]; then
