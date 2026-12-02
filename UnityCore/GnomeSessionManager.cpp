@@ -98,6 +98,7 @@ GnomeManager::Impl::Impl(GnomeManager* manager, bool test_mode)
   , can_suspend_(false)
   , can_hibernate_(false)
   , pending_action_(shell::Action::NONE)
+  , pending_kind_(PendingKind::OWN)
   , inhibitors_shown_(false)
   , locked_hint_written_(false)
   , locked_hint_set_(false)
@@ -386,7 +387,14 @@ GVariant* GnomeManager::Impl::OnShellMethodCall(std::string const& method, GVari
       // as the confirmation - and the session indicator carries out a
       // confirmed action at once, with no dialog shown.
       LOG_INFO(logger) << "Dropping stale pending action " << unsigned(pending_action_);
-      CancelAction();
+
+      // The session manager is still waiting on the dialog of an external or
+      // inhibited request; a Canceled now would cancel the request it is
+      // opening.
+      if (pending_kind_ == PendingKind::OWN)
+        CancelAction();
+      else
+        pending_action_ = shell::Action::NONE;
     }
 
     if (pending_action_ == shell::Action::NONE)
@@ -397,6 +405,7 @@ GVariant* GnomeManager::Impl::OnShellMethodCall(std::string const& method, GVari
         // We must immediately proceed with the requested action.
         LOG_INFO(logger) << "Not using interactive mode, proceeding with requested action...";
         pending_action_ = action;
+        pending_kind_ = PendingKind::OWN;
       }
     }
 
@@ -407,6 +416,7 @@ GVariant* GnomeManager::Impl::OnShellMethodCall(std::string const& method, GVari
         // If there are inhibitors we need to use the "standard" way
         // otherwise the action will be postponed until an inhibitor is closed
         pending_action_ = action;
+        pending_kind_ = PendingKind::EXTERNAL;
       }
       else
       {
@@ -415,13 +425,25 @@ GVariant* GnomeManager::Impl::OnShellMethodCall(std::string const& method, GVari
 
       RequestDialog(action, has_inibitors);
     }
-    else if (pending_action_ == action && has_inibitors && !inhibitors_shown_)
+    else if (pending_kind_ == PendingKind::EXTERNAL ||
+             (pending_kind_ == PendingKind::OWN_INHIBITED && has_inibitors))
+    {
+      // The session manager asks again for a dialog that is already up (it
+      // does so whenever an answer or an inhibitor changes): bring the dialog
+      // up to date, but only the user confirms.
+      LOG_INFO(logger) << "Refreshing the end-session dialog for action " << unsigned(action);
+
+      if (has_inibitors != inhibitors_shown_)
+        RequestDialog(action, has_inibitors);
+    }
+    else if (pending_kind_ == PendingKind::OWN && has_inibitors && !inhibitors_shown_)
     {
       // The session manager found inhibitors while carrying out the action we
       // asked for, and the dialog the user confirmed did not list them - the
       // session indicator never passes any. Show them before going ahead; if
       // the user confirms, we ask again and the inhibitors have been seen.
       LOG_INFO(logger) << "Pending action " << unsigned(action) << " is inhibited, asking the user";
+      pending_kind_ = PendingKind::OWN_INHIBITED;
       RequestDialog(action, has_inibitors);
     }
     else if (pending_action_ == action)
@@ -449,7 +471,18 @@ GVariant* GnomeManager::Impl::OnShellMethodCall(std::string const& method, GVari
   }
   else if (method == "Close")
   {
-    manager_->cancel_requested.emit();
+    // The session manager ended the request without our answer: forget it.
+    // Hide our dialog only if it is the one the session manager waited on.
+    bool session_manager_dialog = pending_action_ != shell::Action::NONE &&
+                                  pending_kind_ != PendingKind::OWN;
+
+    pending_action_ = shell::Action::NONE;
+    pending_kind_ = PendingKind::OWN;
+    inhibitors_shown_ = false;
+
+    if (session_manager_dialog)
+      manager_->cancel_requested.emit();
+
     ClosedDialog();
   }
 
@@ -827,6 +860,7 @@ void GnomeManager::Logout()
 
   impl_->EnsureCancelPendingAction();
   impl_->pending_action_ = shell::Action::LOGOUT;
+  impl_->pending_kind_ = Impl::PendingKind::OWN;
   impl_->CallGnomeSessionMethod("Logout", g_variant_new("(u)", mode),
     [this] (GVariant*, glib::Error const& err) {
       if (err)
@@ -868,6 +902,7 @@ void GnomeManager::Reboot()
 {
   impl_->EnsureCancelPendingAction();
   impl_->pending_action_ = shell::Action::REBOOT;
+  impl_->pending_kind_ = Impl::PendingKind::OWN;
   impl_->CallGnomeSessionMethod("Reboot", nullptr,
     [this] (GVariant*, glib::Error const& err) {
       if (err)
@@ -894,6 +929,7 @@ void GnomeManager::Shutdown()
 {
   impl_->EnsureCancelPendingAction();
   impl_->pending_action_ = shell::Action::SHUTDOWN;
+  impl_->pending_kind_ = Impl::PendingKind::OWN;
   impl_->CallGnomeSessionMethod("Shutdown", nullptr,
     [this] (GVariant*, glib::Error const& err) {
       if (err)

@@ -80,7 +80,15 @@ struct GnomeManager::Impl
   bool can_suspend_;
   bool can_hibernate_;
 
+  // What the pending action is waiting for. OWN: we asked the session
+  // manager for it, and its Open is the confirmation. OWN_INHIBITED: that
+  // Open listed inhibitors the user had not seen, and our dialog shows them.
+  // EXTERNAL: someone else asked the session manager, and our dialog waits
+  // for the user. Only the user confirms an external request.
+  enum class PendingKind { OWN, OWN_INHIBITED, EXTERNAL };
+
   shell::Action pending_action_;
+  PendingKind pending_kind_;
   bool inhibitors_shown_;
   bool locked_hint_written_;
   bool locked_hint_set_;
