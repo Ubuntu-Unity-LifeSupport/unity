@@ -1274,12 +1274,23 @@ TEST_F(TestGnomeSessionManager, SimulateRealReboot)
 
 TEST_F(TestGnomeSessionManager, CancelRequested)
 {
+  bool logout_requested = false;
   bool cancel_requested = false;
   bool closed = false;
+  bool canceled = false;
 
+  manager->logout_requested.connect([&logout_requested] (bool) { logout_requested = true; });
   manager->cancel_requested.connect([&cancel_requested] { cancel_requested = true; });
   shell_proxy_->Connect("Closed", [&closed] (GVariant*) { closed = true; });
 
+  // The session manager's dialog for an external request is up...
+  ShellOpenActionWithInhibitor(Action::LOGOUT);
+  Utils::WaitUntilMSec(logout_requested);
+  ASSERT_TRUE(logout_requested);
+
+  shell_proxy_->Connect("Canceled", [&canceled] (GVariant*) { canceled = true; });
+
+  // ...and the session manager closes it.
   shell_proxy_->Call("Close");
 
   Utils::WaitUntilMSec(cancel_requested);
@@ -1287,6 +1298,162 @@ TEST_F(TestGnomeSessionManager, CancelRequested)
 
   Utils::WaitUntilMSec(closed);
   EXPECT_TRUE(closed);
+
+  Utils::WaitForTimeoutMSec(100);
+  EXPECT_FALSE(canceled);
+}
+
+TEST_F(TestGnomeSessionManager, CloseWithoutSessionManagerDialogKeepsOurs)
+{
+  bool reboot_called = false;
+  bool cancel_requested = false;
+  bool closed = false;
+  bool canceled = false;
+
+  // Our own request, whose Open has not come back yet.
+  session_manager_->GetObjects().front()->SetMethodsCallsHandler([&] (std::string const& method, GVariant*) -> GVariant* {
+    if (method == "Reboot")
+      reboot_called = true;
+
+    return nullptr;
+  });
+
+  manager->Reboot();
+  Utils::WaitUntilMSec(reboot_called);
+  ASSERT_TRUE(reboot_called);
+
+  manager->cancel_requested.connect([&cancel_requested] { cancel_requested = true; });
+  shell_proxy_->Connect("Closed", [&closed] (GVariant*) { closed = true; });
+  shell_proxy_->Connect("Canceled", [&canceled] (GVariant*) { canceled = true; });
+
+  shell_proxy_->Call("Close");
+
+  Utils::WaitUntilMSec(closed);
+  EXPECT_TRUE(closed);
+
+  Utils::WaitForTimeoutMSec(100);
+  EXPECT_FALSE(cancel_requested);
+  EXPECT_FALSE(canceled);
+}
+
+TEST_F(TestGnomeSessionManager, CloseForgetsOwnPendingAction)
+{
+  bool reboot_called = false;
+  int reboot_requested = 0;
+  bool confirmed = false;
+
+  session_manager_->GetObjects().front()->SetMethodsCallsHandler([&] (std::string const& method, GVariant*) -> GVariant* {
+    if (method == "Reboot")
+      reboot_called = true;
+
+    return nullptr;
+  });
+
+  // Our own request, ended by the session manager without an Open...
+  manager->Reboot();
+  Utils::WaitUntilMSec(reboot_called);
+  ASSERT_TRUE(reboot_called);
+
+  bool closed = false;
+  shell_proxy_->Connect("Closed", [&closed] (GVariant*) { closed = true; });
+  shell_proxy_->Call("Close");
+  Utils::WaitUntilMSec(closed);
+  ASSERT_TRUE(closed);
+
+  manager->reboot_requested.connect([&reboot_requested] (bool) { ++reboot_requested; });
+  shell_proxy_->Connect("ConfirmedReboot", [&confirmed] (GVariant*) { confirmed = true; });
+
+  // ...so a later request for the same action is shown, not confirmed.
+  ShellOpenActionWithInhibitor(Action::REBOOT);
+
+  Utils::WaitUntilMSec([&reboot_requested] { return reboot_requested == 1; });
+  EXPECT_EQ(reboot_requested, 1);
+
+  Utils::WaitForTimeoutMSec(100);
+  EXPECT_FALSE(confirmed);
+}
+
+TEST_F(TestGnomeSessionManager, RepeatedExternalOpenDoesNotConfirm)
+{
+  int logout_requested = 0;
+  bool confirmed = false;
+
+  manager->logout_requested.connect([&logout_requested] (bool) { ++logout_requested; });
+  shell_proxy_->Connect("ConfirmedLogout", [&confirmed] (GVariant*) { confirmed = true; });
+
+  ShellOpenActionWithInhibitor(Action::LOGOUT);
+  Utils::WaitUntilMSec([&logout_requested] { return logout_requested == 1; });
+  ASSERT_EQ(logout_requested, 1);
+
+  // Asked again with the same inhibitors: nothing changes.
+  ShellOpenActionWithInhibitor(Action::LOGOUT);
+  Utils::WaitForTimeoutMSec(100);
+  EXPECT_EQ(logout_requested, 1);
+  EXPECT_FALSE(confirmed);
+
+  // Asked again without inhibitors: the dialog is brought up to date.
+  ShellOpenAction(Action::LOGOUT);
+  Utils::WaitUntilMSec([&logout_requested] { return logout_requested == 2; });
+  EXPECT_EQ(logout_requested, 2);
+
+  Utils::WaitForTimeoutMSec(100);
+  EXPECT_FALSE(confirmed);
+}
+
+TEST_F(TestGnomeSessionManager, OwnInhibitedRequestConfirmsOnlyWithoutInhibitors)
+{
+  int reboot_requested = 0;
+  bool confirmed = false;
+
+  session_manager_->GetObjects().front()->SetMethodsCallsHandler([this] (std::string const& method, GVariant*) -> GVariant* {
+    if (method == "Reboot")
+      ShellOpenActionWithInhibitor(Action::REBOOT);
+
+    return nullptr;
+  });
+
+  manager->reboot_requested.connect([&reboot_requested] (bool) { ++reboot_requested; });
+  shell_proxy_->Connect("ConfirmedReboot", [&confirmed] (GVariant*) { confirmed = true; });
+
+  // Our request meets inhibitors the user has not seen: they are shown.
+  manager->Reboot();
+  Utils::WaitUntilMSec([&reboot_requested] { return reboot_requested == 1; });
+  ASSERT_EQ(reboot_requested, 1);
+
+  // A late answer asks again, still inhibited: not a confirmation.
+  ShellOpenActionWithInhibitor(Action::REBOOT);
+  Utils::WaitForTimeoutMSec(100);
+  EXPECT_FALSE(confirmed);
+
+  // Nothing inhibits it any more: the user's request goes ahead.
+  ShellOpenAction(Action::REBOOT);
+  Utils::WaitUntilMSec(confirmed);
+  EXPECT_TRUE(confirmed);
+}
+
+TEST_F(TestGnomeSessionManager, StaleExternalPendingIsDroppedSilently)
+{
+  bool logout_requested = false;
+  bool reboot_requested = false;
+  bool canceled = false;
+
+  manager->logout_requested.connect([&logout_requested] (bool) { logout_requested = true; });
+  manager->reboot_requested.connect([&reboot_requested] (bool) { reboot_requested = true; });
+
+  ShellOpenActionWithInhibitor(Action::LOGOUT);
+  Utils::WaitUntilMSec(logout_requested);
+  ASSERT_TRUE(logout_requested);
+
+  shell_proxy_->Connect("Canceled", [&canceled] (GVariant*) { canceled = true; });
+
+  // Another action: the external logout is stale, but the session manager
+  // must not be told Canceled for the request it is opening now.
+  ShellOpenActionWithInhibitor(Action::REBOOT);
+  Utils::WaitUntilMSec(reboot_requested);
+  EXPECT_TRUE(reboot_requested);
+
+  Utils::WaitForTimeoutMSec(100);
+  EXPECT_FALSE(canceled);
 }
 
 TEST_F(TestGnomeSessionManager, LogindLock)
