@@ -1,3 +1,15 @@
+unity (7.7.1+26.04.20260306-0ubuntu3+unity16) resolute; urgency=medium
+
+  * tools/compiz-profile-selector: the GL support probe (unity_support_test)
+    runs once per X server and its result is reused when unity7 restarts.
+    The probe blocks while the X server's VT is not active, so a restart
+    from another VT (e.g. while the session is locked through the greeter)
+    timed out and ended the session. A restart while the session is locked
+    and no screen locker is running keeps the previous behaviour
+    (follow-up UNITY-20261201-010).
+
+ -- Ubuntu Unity Life Support <mihail.rozshko@gmail.com>  Wed, 02 Dec 2026 15:20:13 +0000
+
 unity (7.7.1+26.04.20260306-0ubuntu3+unity15) resolute; urgency=medium
 
   * lockscreen: Unity owns org.gnome.ScreenSaver with ALLOW_REPLACEMENT, so
