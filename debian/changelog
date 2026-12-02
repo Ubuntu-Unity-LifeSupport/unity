@@ -1,3 +1,16 @@
+unity (7.7.1+26.04.20260306-0ubuntu3+unity17) resolute; urgency=medium
+
+  * UnityCore/GnomeSessionManager: only the user confirms an end-session
+    request made elsewhere. A repeated Open from the session manager (sent
+    on every late answer or inhibitor change while its dialog is up) no
+    longer counts as the confirmation, so an app inhibitor is no longer
+    bypassed with no click; an own request that met inhibitors goes ahead
+    once nothing inhibits it; Close from the session manager forgets the
+    pending action and hides only the session manager's dialog
+    (UNITY-20261201-007, UNITY-20261201-006).
+
+ -- Ubuntu Unity Life Support <mihail.rozshko@gmail.com>  Wed, 02 Dec 2026 17:20:47 +0000
+
 unity (7.7.1+26.04.20260306-0ubuntu3+unity16) resolute; urgency=medium
 
   * tools/compiz-profile-selector: the GL support probe (unity_support_test)
