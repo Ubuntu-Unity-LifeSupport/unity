@@ -1364,7 +1364,7 @@ TEST_F(TestGnomeSessionManager, CloseForgetsOwnPendingAction)
   shell_proxy_->Connect("ConfirmedReboot", [&confirmed] (GVariant*) { confirmed = true; });
 
   // ...so a later request for the same action is shown, not confirmed.
-  ShellOpenActionWithInhibitor(Action::REBOOT);
+  ShellOpenAction(Action::REBOOT);
 
   Utils::WaitUntilMSec([&reboot_requested] { return reboot_requested == 1; });
   EXPECT_EQ(reboot_requested, 1);
