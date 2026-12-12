@@ -26,6 +26,7 @@
 #include <Nux/BaseWindow.h>
 #include <Nux/HLayout.h>
 #include <NuxCore/Animation.h>
+#include "UnityCore/GLibSource.h"
 #include "UnityCore/SessionManager.h"
 
 #include "SessionView.h"
@@ -65,6 +66,10 @@ private:
   void CloseWindow();
   void OnBackgroundUpdate(nux::Color const&);
   nux::Point GetOffsetPerMonitor(int monitor);
+  bool InputBlocked() const;
+  bool WantsGrab() const;
+  void GrabInput(bool refocus);
+  void RetryGrabNow(bool user_request = false);
 
   View::Ptr view_;
   nux::ObjectPtr<nux::BaseWindow> view_window_;
@@ -72,6 +77,8 @@ private:
   session::Manager::Ptr manager_;
 
   nux::animation::AnimateValue<double> fade_animator_;
+  unsigned regrab_interval_;
+  glib::Source::UniquePtr regrab_timeout_;
 };
 
 }

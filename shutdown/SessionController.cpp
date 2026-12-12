@@ -35,11 +35,14 @@ namespace session
 namespace
 {
 const unsigned int FADE_DURATION = 100;
+const unsigned int REGRAB_MIN_INTERVAL = 100;
+const unsigned int REGRAB_MAX_INTERVAL = 2000;
 }
 
 Controller::Controller(session::Manager::Ptr const& manager)
   : manager_(manager)
   , fade_animator_(Settings::Instance().low_gfx() ? 0 : FADE_DURATION)
+  , regrab_interval_(REGRAB_MIN_INTERVAL)
 {
   manager_->reboot_requested.connect([this] (bool inhibitors) {
     Show(View::Mode::SHUTDOWN, inhibitors);
@@ -54,6 +57,13 @@ Controller::Controller(session::Manager::Ptr const& manager)
   });
 
   manager_->cancel_requested.connect(sigc::mem_fun(this, &Controller::Hide));
+
+  // The grabs can be refused while another client holds them, e.g. a locker
+  // when the dialog was requested from an inactive VT: retry once it can work.
+  manager_->logind_locked_hint.changed.connect(sigc::track_obj([this] (bool locked) { if (!locked) RetryGrabNow(); }, *this));
+  manager_->is_session_active.changed.connect(sigc::track_obj([this] (bool active) { if (active) RetryGrabNow(); }, *this));
+  manager_->unlocked.connect(sigc::track_obj([this] { RetryGrabNow(); }, *this));
+  WindowManager::Default().screen_ungrabbed.connect(sigc::track_obj([this] { RetryGrabNow(); }, *this));
 
   WindowManager::Default().average_color.changed.connect(sigc::mem_fun(this, &Controller::OnBackgroundUpdate));
 
@@ -92,7 +102,10 @@ void Controller::Show(View::Mode mode, bool inhibitors)
   // back rather than letting the fade finish over the new request.
   if (Visible() && mode == view_->mode() && inhibitors == view_->have_inhibitors() &&
       animation::GetDirection(fade_animator_) == animation::Direction::FORWARD)
+  {
+    RetryGrabNow(true);
     return;
+  }
 
   UBusManager().SendMessage(UBUS_OVERLAY_CLOSE_REQUEST);
   WindowManager::Default().SaveInputFocus();
@@ -100,8 +113,8 @@ void Controller::Show(View::Mode mode, bool inhibitors)
   if (nux::GetWindowThread()->IsEmbeddedWindow())
   {
     view_window_->EnableInputWindow(true, view_window_->GetWindowName().c_str(), true, false);
-    view_window_->GrabPointer();
-    view_window_->GrabKeyboard();
+    regrab_interval_ = REGRAB_MIN_INTERVAL;
+    GrabInput(false);
   }
 
   view_->mode = mode;
@@ -113,6 +126,66 @@ void Controller::Show(View::Mode mode, bool inhibitors)
   nux::GetWindowCompositor().SetAlwaysOnFrontWindow(view_window_.GetPointer());
   nux::GetWindowCompositor().SetKeyFocusArea(view_->key_focus_area());
   animation::StartOrReverse(fade_animator_, animation::Direction::FORWARD);
+}
+
+bool Controller::InputBlocked() const
+{
+  return manager_->logind_locked_hint() || manager_->is_locked() || !manager_->is_session_active();
+}
+
+bool Controller::WantsGrab() const
+{
+  if (!Visible() || !nux::GetWindowThread()->IsEmbeddedWindow() ||
+      animation::GetDirection(fade_animator_) != animation::Direction::FORWARD)
+    return false;
+
+  auto& wc = nux::GetWindowCompositor();
+  return !wc.IsInPointerGrabStack(view_window_.GetPointer()) ||
+         !wc.IsInKeyboardGrabStack(view_window_.GetPointer());
+}
+
+void Controller::GrabInput(bool refocus)
+{
+  auto& wc = nux::GetWindowCompositor();
+  auto* area = view_window_.GetPointer();
+
+  if (!wc.IsInPointerGrabStack(area))
+    wc.GrabPointerAdd(area);
+
+  if (!wc.IsInKeyboardGrabStack(area) && wc.GrabKeyboardAdd(area) && refocus)
+  {
+    view_window_->SetInputFocus();
+    wc.SetKeyFocusArea(view_->key_focus_area());
+  }
+
+  if (wc.IsInPointerGrabStack(area) && wc.IsInKeyboardGrabStack(area))
+  {
+    regrab_timeout_.reset();
+    return;
+  }
+
+  if (InputBlocked())
+  {
+    regrab_timeout_.reset();
+    return;
+  }
+
+  auto interval = regrab_interval_;
+  regrab_interval_ = std::min(regrab_interval_ * 2, REGRAB_MAX_INTERVAL);
+  regrab_timeout_.reset(new glib::Timeout(interval, [this] {
+    if (WantsGrab() && !InputBlocked())
+      GrabInput(true);
+    return false;
+  }));
+}
+
+void Controller::RetryGrabNow(bool user_request)
+{
+  if (!WantsGrab() || (InputBlocked() && !user_request))
+    return;
+
+  regrab_interval_ = REGRAB_MIN_INTERVAL;
+  GrabInput(true);
 }
 
 nux::Point Controller::GetOffsetPerMonitor(int monitor)
@@ -185,6 +258,8 @@ void Controller::CancelAndHide()
 
 void Controller::Hide()
 {
+  regrab_timeout_.reset();
+
   if (view_window_)
   {
     view_window_->UnGrabPointer();
@@ -196,6 +271,7 @@ void Controller::Hide()
 
 void Controller::CloseWindow()
 {
+  regrab_timeout_.reset();
   view_window_->ShowWindow(false);
   view_window_->EnableInputWindow(false);
 
