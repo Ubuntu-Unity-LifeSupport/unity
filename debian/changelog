@@ -1,3 +1,13 @@
+unity (7.7.1+26.04.20260306-0ubuntu3+unity18) resolute; urgency=medium
+
+  * shutdown/SessionController: the end-session dialog retries the pointer
+    and keyboard grabs it was refused. Requested while the session's VT was
+    inactive, it appeared on return while the screen locker still held the
+    grabs and then took no input at all; it now gets them once the session
+    is unlocked (UNITY-20261212-003).
+
+ -- Ubuntu Unity Life Support <mihail.rozshko@gmail.com>  Sat, 12 Dec 2026 11:55:07 +0000
+
 unity (7.7.1+26.04.20260306-0ubuntu3+unity17) resolute; urgency=medium
 
   * UnityCore/GnomeSessionManager: only the user confirms an end-session
