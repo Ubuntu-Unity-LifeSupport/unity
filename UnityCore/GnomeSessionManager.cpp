@@ -376,8 +376,13 @@ GVariant* GnomeManager::Impl::OnShellMethodCall(std::string const& method, GVari
     LOG_INFO(logger) << "Got Open request for action " << unsigned(action)
                      << " with inhibitors " << has_inibitors;
 
+    // A bus call: only when the caller matters.
+    bool from_session_manager = pending_action_ != shell::Action::NONE &&
+                                (pending_action_ == action || pending_kind_ != PendingKind::OWN) &&
+                                IsSessionManager(sender);
+
     if (pending_action_ != shell::Action::NONE &&
-        (pending_action_ != action || !IsSessionManager(sender)))
+        (pending_action_ != action || !from_session_manager))
     {
       // Only the session manager calling back with the action we asked it for
       // confirms a pending action. Anything else means it never called back:
@@ -390,8 +395,8 @@ GVariant* GnomeManager::Impl::OnShellMethodCall(std::string const& method, GVari
 
       // The session manager is still waiting on the dialog of an external or
       // inhibited request; a Canceled now would cancel the request it is
-      // opening.
-      if (pending_kind_ == PendingKind::OWN)
+      // opening. Another caller replaces that request, so it is cancelled.
+      if (pending_kind_ == PendingKind::OWN || !from_session_manager)
         CancelAction();
       else
         pending_action_ = shell::Action::NONE;
