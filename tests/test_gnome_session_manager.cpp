@@ -1456,6 +1456,171 @@ TEST_F(TestGnomeSessionManager, StaleExternalPendingIsDroppedSilently)
   EXPECT_FALSE(canceled);
 }
 
+TEST_F(TestGnomeSessionManager, CloseHidesOwnInhibitedDialog)
+{
+  bool reboot_requested = false;
+  bool cancel_requested = false;
+  bool canceled = false;
+
+  session_manager_->GetObjects().front()->SetMethodsCallsHandler([this] (std::string const& method, GVariant*) -> GVariant* {
+    if (method == "Reboot")
+      ShellOpenActionWithInhibitor(Action::REBOOT);
+
+    return nullptr;
+  });
+
+  manager->reboot_requested.connect([&reboot_requested] (bool) { reboot_requested = true; });
+  manager->cancel_requested.connect([&cancel_requested] { cancel_requested = true; });
+
+  // Our request met inhibitors, and the session manager waits on our dialog...
+  manager->Reboot();
+  Utils::WaitUntilMSec(reboot_requested);
+  ASSERT_TRUE(reboot_requested);
+
+  shell_proxy_->Connect("Canceled", [&canceled] (GVariant*) { canceled = true; });
+
+  // ...which it closes.
+  shell_proxy_->Call("Close");
+
+  Utils::WaitUntilMSec(cancel_requested);
+  EXPECT_TRUE(cancel_requested);
+
+  Utils::WaitForTimeoutMSec(100);
+  EXPECT_FALSE(canceled);
+
+  // The request is forgotten: the same action is shown again, not confirmed.
+  bool confirmed = false;
+  reboot_requested = false;
+  shell_proxy_->Connect("ConfirmedReboot", [&confirmed] (GVariant*) { confirmed = true; });
+  ShellOpenAction(Action::REBOOT);
+
+  Utils::WaitUntilMSec(reboot_requested);
+  EXPECT_TRUE(reboot_requested);
+
+  Utils::WaitForTimeoutMSec(100);
+  EXPECT_FALSE(confirmed);
+}
+
+TEST_F(TestGnomeSessionManager, StaleOwnInhibitedPendingIsDroppedSilently)
+{
+  bool reboot_requested = false;
+  bool logout_requested = false;
+  bool canceled = false;
+
+  session_manager_->GetObjects().front()->SetMethodsCallsHandler([this] (std::string const& method, GVariant*) -> GVariant* {
+    if (method == "Reboot")
+      ShellOpenActionWithInhibitor(Action::REBOOT);
+
+    return nullptr;
+  });
+
+  manager->reboot_requested.connect([&reboot_requested] (bool) { reboot_requested = true; });
+  manager->logout_requested.connect([&logout_requested] (bool) { logout_requested = true; });
+
+  manager->Reboot();
+  Utils::WaitUntilMSec(reboot_requested);
+  ASSERT_TRUE(reboot_requested);
+
+  shell_proxy_->Connect("Canceled", [&canceled] (GVariant*) { canceled = true; });
+
+  ShellOpenActionWithInhibitor(Action::LOGOUT);
+  Utils::WaitUntilMSec(logout_requested);
+  EXPECT_TRUE(logout_requested);
+
+  Utils::WaitForTimeoutMSec(100);
+  EXPECT_FALSE(canceled);
+}
+
+TEST_F(TestGnomeSessionManager, ExternalPendingReplacedByOtherCallerIsCanceled)
+{
+  bool logout_requested = false;
+  bool reboot_requested = false;
+  bool canceled = false;
+
+  manager->logout_requested.connect([&logout_requested] (bool) { logout_requested = true; });
+  manager->reboot_requested.connect([&reboot_requested] (bool) { reboot_requested = true; });
+
+  ShellOpenActionWithInhibitor(Action::LOGOUT);
+  Utils::WaitUntilMSec(logout_requested);
+  ASSERT_TRUE(logout_requested);
+
+  shell_proxy_->Connect("Canceled", [&canceled] (GVariant*) { canceled = true; });
+
+  // Another connection than the session manager's asks for another action: the
+  // session manager must learn that its request is over.
+  glib::Error error;
+  glib::String address(g_dbus_address_get_for_bus_sync(G_BUS_TYPE_SESSION, nullptr, &error));
+  ASSERT_FALSE(error);
+  glib::Object<GDBusConnection> other(g_dbus_connection_new_for_address_sync(address,
+    static_cast<GDBusConnectionFlags>(G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT | G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION),
+    nullptr, nullptr, &error));
+  ASSERT_FALSE(error);
+
+  GVariantBuilder builder;
+  g_variant_builder_init(&builder, G_VARIANT_TYPE("ao"));
+  g_variant_builder_add(&builder, "o", "/any/inhibitor/object");
+  g_dbus_connection_call(other, TEST_SERVER_NAME.c_str(), SHELL_OBJECT_PATH.c_str(), SHELL_INTERFACE.c_str(), "Open",
+                         g_variant_new("(uuuao)", Action::REBOOT, 0, 0, &builder), nullptr,
+                         G_DBUS_CALL_FLAGS_NONE, -1, nullptr, nullptr, nullptr);
+
+  Utils::WaitUntilMSec(reboot_requested);
+  EXPECT_TRUE(reboot_requested);
+
+  Utils::WaitUntilMSec(canceled);
+  EXPECT_TRUE(canceled);
+}
+
+TEST_F(TestGnomeSessionManager, ExternalPendingReplacedByOtherCallerIsCanceledFirstWhenNotInteractive)
+{
+  EnableInteractiveShutdown(false);
+  bool reboot_requested = false;
+  std::string signals;
+
+  manager->reboot_requested.connect([&reboot_requested] (bool) { reboot_requested = true; });
+
+  ShellOpenActionWithInhibitor(Action::REBOOT);
+  Utils::WaitUntilMSec(reboot_requested);
+  ASSERT_TRUE(reboot_requested);
+
+  shell_proxy_->Connect("Canceled", [&signals] (GVariant*) { signals += "Canceled "; });
+  shell_proxy_->Connect("ConfirmedReboot", [&signals] (GVariant*) { signals += "ConfirmedReboot "; });
+  shell_proxy_->Connect("Closed", [&signals] (GVariant*) { signals += "Closed"; });
+
+  glib::Error error;
+  glib::String address(g_dbus_address_get_for_bus_sync(G_BUS_TYPE_SESSION, nullptr, &error));
+  ASSERT_FALSE(error);
+  glib::Object<GDBusConnection> other(g_dbus_connection_new_for_address_sync(address,
+    static_cast<GDBusConnectionFlags>(G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT | G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION),
+    nullptr, nullptr, &error));
+  ASSERT_FALSE(error);
+
+  // Alone, ConfirmedReboot would be the user's answer to the session
+  // manager's request, and would override its inhibitors.
+  g_dbus_connection_call(other, TEST_SERVER_NAME.c_str(), SHELL_OBJECT_PATH.c_str(), SHELL_INTERFACE.c_str(), "Open",
+                         g_variant_new("(uuuao)", Action::REBOOT, 0, 0, nullptr), nullptr,
+                         G_DBUS_CALL_FLAGS_NONE, -1, nullptr, nullptr, nullptr);
+
+  Utils::WaitUntilMSec([&signals] { return signals.find("Closed") != std::string::npos; });
+  EXPECT_EQ(signals, "Canceled ConfirmedReboot Closed");
+}
+
+TEST_F(TestGnomeSessionManager, CloseWithNothingPendingRequestsNoCancel)
+{
+  bool cancel_requested = false;
+  bool closed = false;
+
+  manager->cancel_requested.connect([&cancel_requested] { cancel_requested = true; });
+  shell_proxy_->Connect("Closed", [&closed] (GVariant*) { closed = true; });
+
+  shell_proxy_->Call("Close");
+
+  Utils::WaitUntilMSec(closed);
+  EXPECT_TRUE(closed);
+
+  Utils::WaitForTimeoutMSec(100);
+  EXPECT_FALSE(cancel_requested);
+}
+
 TEST_F(TestGnomeSessionManager, LogindLock)
 {
   bool signal_emitted = false;
