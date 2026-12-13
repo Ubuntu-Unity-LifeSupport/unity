@@ -25,6 +25,7 @@
 
 #include <UnityCore/GLibWrapper.h>
 #include <UnityCore/GLibSignal.h>
+#include <UnityCore/GLibSource.h>
 
 namespace unity
 {
@@ -52,8 +53,16 @@ public:
   Setting(std::string const& name)
     : name_(name)
   {
+    // GTK can notify in the middle of a style lookup, so listeners run from an idle
     connection_.Connect(gtk_settings_get_default(), "notify::"+name_, [this] (GtkSettings*, GParamSpec*) {
-      changed.emit(GetSettingValue<TYPE>(name_));
+      if (idle_)
+        return;
+
+      idle_.reset(new glib::Idle([this] {
+        idle_.reset();
+        changed.emit(GetSettingValue<TYPE>(name_));
+        return false;
+      }, glib::Source::Priority::DEFAULT));
     });
   }
 
@@ -65,6 +74,7 @@ public:
 private:
   std::string name_;
   glib::Signal<void, GtkSettings*, GParamSpec*> connection_;
+  glib::Source::UniquePtr idle_;
 };
 
 } // theme namespace
