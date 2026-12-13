@@ -1,3 +1,14 @@
+unity (7.7.1+26.04.20260306-0ubuntu3+unity19) resolute; urgency=medium
+
+  * unity-shared/GtkUtils: GtkSettings changes reach Unity from an idle
+    instead of inside GTK's notification. At session start GTK notifies
+    gtk-font-name from the middle of a style lookup; the panel redrew
+    through its shared style context inside it, freed the style still in
+    use and compiz crashed in gtk_css_animated_style_new
+    (UNITY-20261212-023).
+
+ -- Ubuntu Unity Life Support <mihail.rozshko@gmail.com>  Sun, 13 Dec 2026 16:20:31 +0000
+
 unity (7.7.1+26.04.20260306-0ubuntu3+unity18) resolute; urgency=medium
 
   * shutdown/SessionController: the end-session dialog retries the pointer
