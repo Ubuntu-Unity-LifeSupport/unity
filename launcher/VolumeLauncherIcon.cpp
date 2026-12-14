@@ -26,6 +26,7 @@
 #include <UnityCore/GLibSignal.h>
 
 #include "VolumeLauncherIcon.h"
+#include "unity-shared/AppLaunchContext.h"
 #include "FavoriteStore.h"
 
 namespace unity
@@ -334,9 +335,7 @@ public:
                                volume_->GetUnixDevicePath() + 
                                " --format-device";
 
-    GdkDisplay* display = gdk_display_get_default();
-    glib::Object<GdkAppLaunchContext> app_launch_context(gdk_display_get_app_launch_context(display));
-    gdk_app_launch_context_set_timestamp(app_launch_context, timestamp);
+    auto app_launch_context = CreateAppLaunchContext(timestamp);
 
     glib::Object<GAppInfo> app_info(g_app_info_create_from_commandline(command_line.c_str(),
                                                                        nullptr,

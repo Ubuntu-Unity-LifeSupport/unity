@@ -17,6 +17,7 @@ include_directories (.. ../services ../UnityCore ${UNITY_SRC} ${CMAKE_BINARY_DIR
 # Headers & Sources
 #
 set (UNITY_SHARED_SOURCES
+     AppLaunchContext.cpp
      ApplicationManager.cpp
      AppStreamApplication.cpp
      BGHash.cpp

@@ -30,6 +30,7 @@
 #include "ApplicationLauncherIcon.h"
 #include "FavoriteStore.h"
 #include "unity-shared/DesktopApplicationManager.h"
+#include "unity-shared/AppLaunchContext.h"
 
 #include <glib/gi18n-lib.h>
 #include <gio/gdesktopappinfo.h>
@@ -359,12 +360,8 @@ void ApplicationLauncherIcon::OpenInstanceWithUris(std::set<std::string> const& 
   glib::Object<GDesktopAppInfo> desktopInfo(g_desktop_app_info_new_from_filename(DesktopFile().c_str()));
   auto appInfo = glib::object_cast<GAppInfo>(desktopInfo);
 
-  GdkDisplay* display = gdk_display_get_default();
-  glib::Object<GdkAppLaunchContext> app_launch_context(gdk_display_get_app_launch_context(display));
-
   startup_notification_timestamp_ = timestamp;
-  if (startup_notification_timestamp_ > 0)
-    gdk_app_launch_context_set_timestamp(app_launch_context, startup_notification_timestamp_);
+  auto app_launch_context = CreateAppLaunchContext(startup_notification_timestamp_);
 
   if (g_app_info_supports_uris(appInfo))
   {
@@ -471,9 +468,7 @@ void ApplicationLauncherIcon::UpdateDesktopQuickList()
 
     glib_signals_.Add<void, DbusmenuMenuitem*, gint>(item, DBUSMENU_MENUITEM_SIGNAL_ITEM_ACTIVATED,
     [this, nick] (DbusmenuMenuitem* item, unsigned timestamp) {
-      GdkDisplay* display = gdk_display_get_default();
-      glib::Object<GdkAppLaunchContext> context(gdk_display_get_app_launch_context(display));
-      gdk_app_launch_context_set_timestamp(context, timestamp);
+      auto context = CreateAppLaunchContext(timestamp);
       auto gcontext = glib::object_cast<GAppLaunchContext>(context);
       indicator_desktop_shortcuts_nick_exec_with_context(desktop_shortcuts_, nick.c_str(), gcontext);
     });

@@ -18,6 +18,7 @@
  */
 
 #include "NemoFileManager.h"
+#include "AppLaunchContext.h"
 #include <NuxCore/Logger.h>
 #include <UnityCore/DesktopUtilities.h>
 #include <UnityCore/GLibDBusProxy.h>
@@ -114,12 +115,7 @@ void NemoFileManager::Open(std::string const& uri, uint64_t timestamp)
   }
 
   glib::Error error;
-  GdkDisplay* display = gdk_display_get_default();
-  glib::Object<GdkAppLaunchContext> context(gdk_display_get_app_launch_context(display));
-
-  if (timestamp > 0)
-    gdk_app_launch_context_set_timestamp(context, timestamp);
-
+  auto context = CreateAppLaunchContext(timestamp);
   auto const& gcontext = glib::object_cast<GAppLaunchContext>(context);
   g_app_info_launch_default_for_uri(uri.c_str(), gcontext, &error);
 
