@@ -161,6 +161,8 @@ public:
 
   virtual bool SaveInputFocus();
   virtual bool RestoreInputFocus();
+  void SetRetainOnExit(bool retain) override;
+  void EnsureInputFocusOutside(std::vector<Window> const& windows) override;
 
   virtual std::string GetWindowName(Window window_id) const;
   virtual bool IsOnscreenKeyboard(Window window_id) const;

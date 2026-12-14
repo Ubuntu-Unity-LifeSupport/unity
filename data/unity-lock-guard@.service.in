@@ -1,0 +1,10 @@
+[Unit]
+Description=Unity lock guard for session %i
+OnFailure=unity-lock-guard-fallback@%i.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=@UNITY_LIBDIR@/unity-lock-guard --session=%i
+Restart=on-failure
+RestartSec=0

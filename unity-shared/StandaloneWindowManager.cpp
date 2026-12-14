@@ -607,6 +607,12 @@ bool StandaloneWindowManager::RestoreInputFocus()
   return false;
 }
 
+void StandaloneWindowManager::SetRetainOnExit(bool)
+{}
+
+void StandaloneWindowManager::EnsureInputFocusOutside(std::vector<Window> const&)
+{}
+
 std::string StandaloneWindowManager::GetWindowName(Window window_id) const
 {
   auto window = GetWindowByXid(window_id);

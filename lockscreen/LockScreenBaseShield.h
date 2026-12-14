@@ -48,6 +48,7 @@ public:
   nux::Property<double> scale;
 
   bool HasGrab() const;
+  void RetryGrab() { GrabScreen(false); }
   virtual bool IsIndicatorOpen() const { return false; }
   virtual void ActivatePanel() {}
   using MockableBaseWindow::RemoveLayout;

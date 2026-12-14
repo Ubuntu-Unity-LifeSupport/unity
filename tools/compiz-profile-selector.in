@@ -30,6 +30,25 @@ x_server_id() {
 
 support_cache="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/unity/compiz-supports-3d"
 x_id=$(x_server_id || true)
+# Unity's lock guard of this session holds or hands over the session: the
+# session is covered. Only the guard unit's own process counts; anything that
+# cannot be read means "not covered".
+lock_guard_covers() {
+  local owner_pid unit_pid state
+  owner_pid=$(timeout 2 gdbus call --session -d org.freedesktop.DBus -o /org/freedesktop/DBus \
+      -m org.freedesktop.DBus.GetConnectionUnixProcessID com.canonical.Unity.LockGuard 2>/dev/null |
+      sed -n 's/^(uint32 \([0-9]*\),)$/\1/p') || return 1
+  [ -n "$owner_pid" ] || return 1
+  unit_pid=$(systemctl --user show -p MainPID --value "unity-lock-guard@$1.service" 2>/dev/null) || return 1
+  [ "$owner_pid" = "$unit_pid" ] || return 1
+  state=$(timeout 2 gdbus call --session -d com.canonical.Unity.LockGuard -o /com/canonical/Unity/LockGuard \
+      -m org.freedesktop.DBus.Properties.Get com.canonical.Unity.LockGuard State 2>/dev/null) || return 1
+  case "$state" in
+    "(<'HOLDING'>,)"|"(<'HAND-OVER'>,)") return 0 ;;
+  esac
+  return 1
+}
+
 # The session is locked and no screen locker owns org.gnome.ScreenSaver, or
 # this cannot be determined.
 unity_lock_lost() {
@@ -38,6 +57,7 @@ unity_lock_lost() {
   [ -n "$session" ] || return 0
   hint=$(loginctl show-session "$session" -p LockedHint --value 2>/dev/null) || return 0
   [ "$hint" = no ] && return 1
+  lock_guard_covers "$session" && return 1
   ! gdbus call --session -d org.freedesktop.DBus -o /org/freedesktop/DBus \
       -m org.freedesktop.DBus.NameHasOwner org.gnome.ScreenSaver 2>/dev/null | grep -q true
 }

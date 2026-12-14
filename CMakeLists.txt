@@ -263,6 +263,7 @@ if(ENABLE_X_SUPPORT)
       compiz>=0.9.11
       libgeis
       x11
+      x11-xcb
       xfixes
       xi>=1.6.99.1
       xrender>=0.9

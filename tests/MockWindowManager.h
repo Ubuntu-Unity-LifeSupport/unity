@@ -98,6 +98,8 @@ class MockWindowManager : public WindowManager
 
     MOCK_METHOD0(SaveInputFocus, bool());
     MOCK_METHOD0(RestoreInputFocus, bool());
+    MOCK_METHOD1(SetRetainOnExit, void(bool));
+    MOCK_METHOD1(EnsureInputFocusOutside, void(std::vector<Window> const&));
 
     MOCK_CONST_METHOD1(GetWindowName, std::string(Window));
     MOCK_CONST_METHOD1(IsOnscreenKeyboard, bool(Window));

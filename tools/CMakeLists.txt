@@ -38,4 +38,11 @@ configure_file (${CMAKE_CURRENT_SOURCE_DIR}/compiz-profile-selector.in ${CMAKE_C
 install(PROGRAMS ${CMAKE_CURRENT_BINARY_DIR}/compiz-profile-selector DESTINATION ${UNITY_INSTALL_LIBDIR})
 
 install(PROGRAMS ${CMAKE_CURRENT_SOURCE_DIR}/systemd-prestart-check DESTINATION ${UNITY_INSTALL_LIBDIR})
+
+pkg_check_modules(LOCK_GUARD_DEPS REQUIRED glib-2.0 gio-2.0 gio-unix-2.0 x11 xfixes xres)
+add_executable(unity-lock-guard unity-lock-guard.c)
+target_include_directories(unity-lock-guard PRIVATE ${LOCK_GUARD_DEPS_INCLUDE_DIRS})
+target_compile_options(unity-lock-guard PRIVATE ${LOCK_GUARD_DEPS_CFLAGS_OTHER})
+target_link_libraries(unity-lock-guard ${LOCK_GUARD_DEPS_LDFLAGS})
+install(TARGETS unity-lock-guard DESTINATION ${UNITY_INSTALL_LIBDIR})
 install(PROGRAMS ${CMAKE_CURRENT_SOURCE_DIR}/upstart-prestart-check DESTINATION ${UNITY_INSTALL_LIBDIR})

@@ -6,6 +6,7 @@ PartOf=graphical-session.target
 
 [Service]
 ExecStartPre=@UNITY_LIBDIR@/systemd-prestart-check
+ExecStartPre=-@UNITY_LIBDIR@/unity-lock-guard --kill-retained
 ExecStartPre=@UNITY_LIBDIR@/compiz-profile-selector
 ExecStart=/usr/bin/compiz
 Restart=on-failure

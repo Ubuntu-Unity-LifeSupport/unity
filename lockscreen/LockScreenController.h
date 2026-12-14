@@ -59,6 +59,8 @@ public:
   bool HasOpenMenu() const;
   bool IsPaintInhibited() const;
   void MarkBufferHasCleared();
+  void OnXEvent(XEvent const&);
+  std::vector<Window> LockedShieldInputWindows() const;
 
 private:
   friend class TestLockScreenController;
@@ -82,6 +84,10 @@ private:
   void ForwardLockOnOther();
   void ForwardPendingLock();
   void OnLogindLockedHintChanged(bool locked);
+  void StartLockGuard();
+  void StopLockGuard();
+  void RequestLockGuardHandOver();
+  void RetryTakeoverGrab();
 
   void OnNameStateChanged();
   void OnLogindLockRequested();
@@ -93,6 +99,10 @@ private:
   void OnLockScreenInputEvent(XEvent const&);
   void OnBlankWindowInputEvent(XEvent const&);
 
+  void SetRetainOnExit(bool);
+  bool IsShieldInputWindow(Window) const;
+  void AssertShieldFocus(bool from_focus_out);
+  void EnsureFocusLeftShields();
   void InhibitPaint();
   void UninhibitPaint();
 
@@ -127,6 +137,14 @@ private:
   bool lock_on_takeover_;
   bool forward_lock_on_other_;
   bool lock_forwarded_;
+  bool takeover_lock_pending_;
+  bool shield_focus_armed_;
+  bool shield_focus_capped_;
+  unsigned shield_focus_reasserts_;
+  gint64 shield_focus_period_start_;
+  std::vector<Window> hidden_shield_windows_;
+  gint64 last_hand_over_request_;
+  std::string lock_guard_unit_;
 
   glib::DBusProxy::Ptr owner_proxy_;
 
@@ -135,6 +153,7 @@ private:
   connection::Manager primary_shield_connections_;
 
   glib::Source::UniquePtr lockscreen_timeout_;
+  glib::Source::UniquePtr takeover_grab_timeout_;
   glib::Source::UniquePtr lockscreen_delay_timeout_;
   glib::Source::UniquePtr screensaver_activation_timeout_;
   glib::Source::UniquePtr screensaver_post_lock_timeout_;

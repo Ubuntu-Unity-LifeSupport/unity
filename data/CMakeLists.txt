@@ -44,4 +44,7 @@ if(NOT SYSTEMD_USER_DIR)
   set(SYSTEMD_USER_DIR "/usr/lib/systemd/user") # fallback if systemd pkg-config data is unavailable
 endif()
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/unity7.service DESTINATION ${SYSTEMD_USER_DIR})
+configure_file(unity-lock-guard@.service.in ${CMAKE_CURRENT_BINARY_DIR}/unity-lock-guard@.service @ONLY)
+configure_file(unity-lock-guard-fallback@.service.in ${CMAKE_CURRENT_BINARY_DIR}/unity-lock-guard-fallback@.service @ONLY)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/unity-lock-guard@.service ${CMAKE_CURRENT_BINARY_DIR}/unity-lock-guard-fallback@.service DESTINATION ${SYSTEMD_USER_DIR})
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/unity7.override DESTINATION ${CMAKE_INSTALL_DATADIR}/upstart/systemd-session/upstart)

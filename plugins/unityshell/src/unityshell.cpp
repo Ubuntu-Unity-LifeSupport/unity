@@ -19,6 +19,7 @@
  * not be able to re-use it if you want to use a different licence.
  */
 
+#include <X11/Xlib-xcb.h>
 #include <NuxCore/Logger.h>
 #include <Nux/Nux.h>
 #include <Nux/HLayout.h>
@@ -1305,6 +1306,32 @@ bool UnityWindow::IsMinimized ()
   return window->minimized ();
 }
 
+// At most 5 restacks below the lockscreen in any second per window and lock; over that, this event is skipped.
+bool UnityWindow::AllowLockScreenRestack(unsigned lock_serial)
+{
+  gint64 now = g_get_monotonic_time();
+
+  if (lockscreen_restack_serial_ != lock_serial || now - lockscreen_restack_period_start_ >= G_USEC_PER_SEC)
+  {
+    lockscreen_restack_serial_ = lock_serial;
+    lockscreen_restack_period_start_ = now;
+    lockscreen_restacks_ = 0;
+  }
+
+  return ++lockscreen_restacks_ <= 5;
+}
+
+gint64 UnityWindow::LockScreenRestackPeriodEnd() const
+{
+  return lockscreen_restack_period_start_ + G_USEC_PER_SEC;
+}
+
+void UnityWindow::ForgiveLockScreenRestack()
+{
+  if (lockscreen_restacks_)
+    --lockscreen_restacks_;
+}
+
 bool UnityWindow::CanBypassLockScreen() const
 {
   if (window->type() == CompWindowTypePopupMenuMask &&
@@ -1843,6 +1870,9 @@ void UnityScreen::handleEvent(XEvent* event)
   if (deco_manager_->HandleEventBefore(event))
     return;
 
+  if (lockscreen_controller_ && (event->type == FocusOut || event->type == MapNotify))
+    lockscreen_controller_->OnXEvent(*event);
+
   switch (event->type)
   {
     case FocusIn:
@@ -2100,6 +2130,10 @@ void UnityScreen::handleEvent(XEvent* event)
   if (!skip_other_plugins)
     screen->handleEvent(event);
 
+  if (lockscreen_controller_ && (event->type == MapNotify || event->type == ConfigureNotify ||
+                                 event->type == UnmapNotify || event->type == DestroyNotify))
+    CheckLockScreenStacking(*event);
+
   if (deco_manager_->HandleEventAfter(event))
     return;
 
@@ -2120,6 +2154,209 @@ void UnityScreen::handleEvent(XEvent* event)
   {
     wt->ProcessForeignEvent(event, nullptr);
   }
+}
+
+// While locked, a window another client maps above the lockscreen goes below the shields' input windows, so that it
+// cannot take pointer input if compiz dies (its windows are kept, the other window would stay on top).
+void UnityScreen::KeepLockScreenOnTop(Window xid)
+{
+  auto const& shields = lockscreen_controller_->LockedShieldInputWindows();
+
+  if (shields.empty() || std::find(shields.begin(), shields.end(), xid) != shields.end())
+    return;
+
+  CompWindow* window = screen->findWindow(xid);
+
+  if (!window || (!window->overrideRedirect() && window->frame()) || UnityWindow::get(window)->CanBypassLockScreen())
+    return;
+
+  // Our own windows (compiz's connection: its screen edges, grab window, ...) are not a foreign client's.
+  if (!own_xid_mask_)
+  {
+    xcb_setup_t const* setup = xcb_get_setup(XGetXCBConnection(screen->dpy()));
+    own_xid_base_ = setup->resource_id_base;
+    own_xid_mask_ = setup->resource_id_mask;
+  }
+
+  if ((xid & ~static_cast<Window>(own_xid_mask_)) == own_xid_base_)
+    return;
+
+  CompWindow::Geometry const& geo = window->serverGeometry();
+
+  if (!(window->isViewable() || (window->windowClass() == InputOnly && window->isMapped())) ||
+      !CompRect(geo.x(), geo.y(), geo.widthIncBorders(), geo.heightIncBorders()).intersects(CompRect(0, 0, screen->width(), screen->height())))
+  {
+    return;
+  }
+
+  int position = -1, lowest_shield = -1, i = 0;
+  Window lowest_shield_xid = 0;
+
+  for (CompWindow* server_window : screen->serverWindows())
+  {
+    if (server_window->id() == xid)
+      position = i;
+
+    if (lowest_shield < 0 && std::find(shields.begin(), shields.end(), server_window->id()) != shields.end())
+    {
+      lowest_shield = i;
+      lowest_shield_xid = server_window->frame() ? server_window->frame() : server_window->id();
+    }
+
+    ++i;
+  }
+
+  if (position < 0 || lowest_shield < 0 || position < lowest_shield)
+    return;
+
+  UnityWindow* unity_window = UnityWindow::get(window);
+
+  if (!unity_window->AllowLockScreenRestack(lockscreen_serial_))
+  {
+    if (!lockscreen_restack_limit_logged_)
+    {
+      lockscreen_restack_limit_logged_ = true;
+      LOG_WARN(logger) << "Window 0x" << std::hex << xid << " keeps rising above the lockscreen; restacks limited";
+    }
+
+    // Look at it again when its budget is back, in case no other event comes.
+    lockscreen_restack_pending_[xid] = unity_window->LockScreenRestackPeriodEnd();
+    ArmLockScreenRestackTimer();
+    return;
+  }
+
+  XWindowChanges changes;
+  changes.sibling = lowest_shield_xid;
+  changes.stack_mode = Below;
+  XConfigureWindow(screen->dpy(), xid, CWSibling | CWStackMode, &changes);
+
+  if (CompScreen::checkForError(screen->dpy()))
+  {
+    unity_window->ForgiveLockScreenRestack();
+
+    if (!lockscreen_restack_error_logged_)
+    {
+      lockscreen_restack_error_logged_ = true;
+      LOG_WARN(logger) << "Could not move window 0x" << std::hex << xid << " below the lockscreen (it may be gone)";
+    }
+  }
+}
+
+void UnityScreen::ArmLockScreenRestackTimer()
+{
+  if (lockscreen_restack_pending_.empty())
+  {
+    lockscreen_restack_timer_.reset();
+    return;
+  }
+
+  gint64 earliest = G_MAXINT64;
+
+  for (auto const& pending : lockscreen_restack_pending_)
+    earliest = std::min(earliest, pending.second);
+
+  gint64 delay = earliest - g_get_monotonic_time();
+  unsigned delay_ms = delay > 0 ? (delay + 999) / 1000 : 0;
+
+  lockscreen_restack_timer_.reset(new glib::Timeout(delay_ms, [this] {
+    if (lockscreen_controller_->LockedShieldInputWindows().empty())
+    {
+      lockscreen_restack_pending_.clear();
+      lockscreen_restack_timer_.reset();
+      return false;
+    }
+
+    gint64 now = g_get_monotonic_time();
+    std::vector<Window> due;
+
+    for (auto it = lockscreen_restack_pending_.begin(); it != lockscreen_restack_pending_.end();)
+    {
+      if (it->second <= now)
+      {
+        due.push_back(it->first);
+        it = lockscreen_restack_pending_.erase(it);
+      }
+      else
+      {
+        ++it;
+      }
+    }
+
+    for (Window xid : due)
+      KeepLockScreenOnTop(xid);
+
+    ArmLockScreenRestackTimer();
+    return false;
+  }));
+}
+
+bool UnityScreen::IsLockScreenShieldEvent(XEvent const& event) const
+{
+  for (Window shield : lockscreen_controller_->LockedShieldInputWindows())
+  {
+    CompWindow* window = screen->findWindow(shield);
+    Window frame = window ? window->frame() : 0;
+
+    if (event.type == MapNotify && (event.xmap.window == shield || (frame && event.xmap.window == frame)))
+      return true;
+
+    if (event.type == ConfigureNotify && event.xconfigure.event == screen->root() &&
+        event.xconfigure.window == (frame ? frame : shield))
+      return true;
+  }
+
+  return false;
+}
+
+void UnityScreen::CheckLockScreenStacking(XEvent const& event)
+{
+  if (lockscreen_controller_->LockedShieldInputWindows().empty())
+  {
+    lockscreen_menu_was_open_ = false;
+    lockscreen_shields_seen_ = false;
+    lockscreen_restack_pending_.clear();
+    lockscreen_restack_timer_.reset();
+    return;
+  }
+
+  if (!lockscreen_shields_seen_)
+  {
+    lockscreen_shields_seen_ = true;
+    ++lockscreen_serial_;
+    lockscreen_restack_error_logged_ = false;
+    lockscreen_restack_limit_logged_ = false;
+  }
+
+  bool menu_open = lockscreen_controller_->HasOpenMenu();
+
+  if ((lockscreen_menu_was_open_ && !menu_open) || IsLockScreenShieldEvent(event))
+  {
+    std::vector<Window> xids;
+
+    for (CompWindow* window : screen->serverWindows())
+      xids.push_back(window->id());
+
+    for (Window xid : xids)
+      KeepLockScreenOnTop(xid);
+  }
+  else if (event.type == MapNotify && event.xmap.event == screen->root())
+  {
+    KeepLockScreenOnTop(event.xmap.window);
+  }
+  else if (event.type == ConfigureNotify && event.xconfigure.event == screen->root())
+  {
+    KeepLockScreenOnTop(event.xconfigure.window);
+  }
+  else if ((event.type == UnmapNotify && event.xunmap.event == screen->root()) ||
+           (event.type == DestroyNotify && event.xdestroywindow.event == screen->root()))
+  {
+    Window xid = event.type == UnmapNotify ? event.xunmap.window : event.xdestroywindow.window;
+
+    if (lockscreen_restack_pending_.erase(xid))
+      ArmLockScreenRestackTimer();
+  }
+
+  lockscreen_menu_was_open_ = menu_open;
 }
 
 void UnityScreen::damageRegion(const CompRegion &region)

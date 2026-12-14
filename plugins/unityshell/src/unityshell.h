@@ -22,6 +22,7 @@
 #ifndef UNITYSHELL_H
 #define UNITYSHELL_H
 
+#include <map>
 #include <NuxCore/AnimationController.h>
 #include <Nux/GesturesSubscription.h>
 #include <Nux/WindowThread.h>
@@ -171,6 +172,20 @@ protected:
   void AddProperties(debug::IntrospectionData&) override;
 
 private:
+  void KeepLockScreenOnTop(Window window);
+  void CheckLockScreenStacking(XEvent const& event);
+  bool IsLockScreenShieldEvent(XEvent const& event) const;
+  void ArmLockScreenRestackTimer();
+  bool lockscreen_menu_was_open_ = false;
+  bool lockscreen_restack_error_logged_ = false;
+  bool lockscreen_restack_limit_logged_ = false;
+  bool lockscreen_shields_seen_ = false;
+  unsigned lockscreen_serial_ = 0;
+  std::map<Window, gint64> lockscreen_restack_pending_;
+  glib::Source::UniquePtr lockscreen_restack_timer_;
+  uint32_t own_xid_base_ = 0;
+  uint32_t own_xid_mask_ = 0;
+
   static void InitNuxThread(nux::NThread* thread, void* data);
   void InitUnityComponents();
   bool InitPluginActions();
@@ -497,6 +512,9 @@ private:
   bool IsShaded();
   bool IsMinimized();
   bool CanBypassLockScreen() const;
+  bool AllowLockScreenRestack(unsigned lock_serial);
+  gint64 LockScreenRestackPeriodEnd() const;
+  void ForgiveLockScreenRestack();
   void DoOverrideFrameRegion(CompRegion &r);
 
   void DoHide();
@@ -548,6 +566,10 @@ public:
   std::unique_ptr <UnityMinimizedHandler> mMinimizeHandler;
 
 private:
+  unsigned lockscreen_restack_serial_ = 0;
+  unsigned lockscreen_restacks_ = 0;
+  gint64 lockscreen_restack_period_start_ = 0;
+
   CompWindow* window;
   CompositeWindow* cWindow;
   GLWindow* gWindow;

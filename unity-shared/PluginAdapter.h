@@ -191,6 +191,8 @@ public:
 
   bool SaveInputFocus();
   bool RestoreInputFocus();
+  void SetRetainOnExit(bool retain) override;
+  void EnsureInputFocusOutside(std::vector<Window> const& windows) override;
 
   void MoveResizeWindow(Window window_id, nux::Geometry geometry);
 

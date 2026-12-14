@@ -1,3 +1,13 @@
+unity (7.7.1+26.04.20260306-0ubuntu3+unity20) resolute; urgency=medium
+
+  * lockscreen: keep the session covered when compiz exits or crashes while
+    the lockscreen is up (a lock guard holds the screen until the new Unity
+    takes over, and the X server keeps the lockscreen's windows meanwhile),
+    and keep a locked session locked when the lockscreen cannot take its
+    grab at once (UNITY-20261201-010, UNITY-20261202-003).
+
+ -- Ubuntu Unity Life Support <mihail.rozshko@gmail.com>  Sun, 13 Dec 2026 19:31:20 +0000
+
 unity (7.7.1+26.04.20260306-0ubuntu3+unity19) resolute; urgency=medium
 
   * unity-shared/GtkUtils: GtkSettings changes reach Unity from an idle

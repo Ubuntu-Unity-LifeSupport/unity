@@ -1,0 +1,6 @@
+[Unit]
+Description=Lock session %i through LightDM after the Unity lock guard failed
+
+[Service]
+Type=oneshot
+ExecStart=@UNITY_LIBDIR@/unity-lock-guard --lightdm-lock --session=%i

@@ -45,6 +45,28 @@ const unsigned int LOCK_FADE_DURATION = 400;
 const unsigned int POST_LOCK_SCREENSAVER_WAIT = 2;
 const unsigned int LOCK_CONFIRM_TIMEOUT = 2000;
 const std::string SYSTEMD_LOCK_TARGET = "unity-screen-locked.target";
+const unsigned int TAKEOVER_GRAB_RETRY = 100;
+const unsigned int LOCK_GUARD_DISARM_TIMEOUT = 200;
+const char* LOCK_GUARD_NAME = "com.canonical.Unity.LockGuard";
+const char* LOCK_GUARD_PATH = "/com/canonical/Unity/LockGuard";
+
+std::string LockGuardUnit(std::string const& session_id)
+{
+  return session_id.empty() ? std::string() : "unity-lock-guard@" + session_id + ".service";
+}
+
+void CallSystemdUser(const char* method, std::string const& unit)
+{
+  GDBusConnection* bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, nullptr);
+
+  if (!bus)
+    return;
+
+  g_dbus_connection_call(bus, "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+                         "org.freedesktop.systemd1.Manager", method, g_variant_new("(ss)", unit.c_str(), "replace"),
+                         nullptr, G_DBUS_CALL_FLAGS_NONE, -1, nullptr, nullptr, nullptr);
+  g_object_unref(bus);
+}
 
 class BlankWindow : public nux::BaseWindow
 {
@@ -86,11 +108,18 @@ Controller::Controller(DBusManager::Ptr const& dbus_manager,
   , lock_on_takeover_(false)
   , forward_lock_on_other_(false)
   , lock_forwarded_(false)
+  , takeover_lock_pending_(false)
+  , shield_focus_armed_(false)
+  , shield_focus_capped_(false)
+  , shield_focus_reasserts_(0)
+  , shield_focus_period_start_(0)
+  , last_hand_over_request_(0)
 {
   auto* uscreen = UScreen::GetDefault();
   uscreen_connection_ = uscreen->changed.connect([this] (int, std::vector<nux::Geometry> const& monitors) {
     EnsureShields(monitors);
     EnsureBlankWindow();
+    AssertShieldFocus(false);
   });
   uscreen_connection_->block();
 
@@ -128,6 +157,11 @@ Controller::Controller(DBusManager::Ptr const& dbus_manager,
   session_manager_->lock_requested.connect(sigc::bind(sigc::mem_fun(this, &Controller::OnLockRequested), false));
   session_manager_->prompt_lock_requested.connect(sigc::bind(sigc::mem_fun(this, &Controller::OnLockRequested), true));
   session_manager_->unlock_requested.connect(sigc::mem_fun(this, &Controller::OnUnlockRequested));
+  session_manager_->locked.connect([this] {
+    takeover_lock_pending_ = false;
+    takeover_grab_timeout_.reset();
+    StartLockGuard();
+  });
   session_manager_->presence_status_changed.connect(sigc::mem_fun(this, &Controller::OnPresenceStatusChanged));
   session_manager_->is_session_active.changed.connect(sigc::hide(sigc::mem_fun(this, &Controller::SyncInhibitor)));
 
@@ -156,6 +190,7 @@ Controller::Controller(DBusManager::Ptr const& dbus_manager,
       });
 
       shields_.clear();
+      EnsureFocusLeftShields();
 
       upstart_wrapper_->Emit("desktop-unlock");
       systemd_wrapper_->Stop(SYSTEMD_LOCK_TARGET);
@@ -262,6 +297,17 @@ void Controller::SetupPrimaryShieldConnections()
     primary_shield_connections_.Add(primary_shield_->grab_failed.connect([this] {
       if (!session_manager_->is_locked())
       {
+        // A session that is (or may be) locked stays locked: keep trying instead of giving up.
+        bool unlocked_for_sure = session_manager_->logind_session_ready() && !session_manager_->logind_locked_hint();
+
+        if (takeover_lock_pending_ || !unlocked_for_sure)
+        {
+          LOG_WARN(logger) << "Impossible to get the grab to lock the screen: retrying";
+          takeover_lock_pending_ = true;
+          RetryTakeoverGrab();
+          return;
+        }
+
         LOG_ERROR(logger) << "Impossible to get the grab to lock the screen";
         session_manager_->unlock_requested.emit();
       }
@@ -486,7 +532,10 @@ void Controller::LockOnTakeover()
 
   // The session Unity took over is locked by the previous locker: keep it locked.
   if (dbus_manager_->name_state() == DBusManager::NameState::OWNER && session_manager_->logind_locked_hint())
+  {
+    takeover_lock_pending_ = true;
     session_manager_->PromptLockScreen();
+  }
 }
 
 // The owner did not lock the session left locked by an earlier Unity.
@@ -581,6 +630,7 @@ void Controller::OnLockRequested(bool prompt)
 
     if (!grabbed_by_blank && WindowManager::Default().IsScreenGrabbed())
     {
+      RequestLockGuardHandOver();
       HideBlankWindow();
       LOG_DEBUG(logger) << "Failed to lock the screen: the screen is already grabbed.";
       return true; // keep trying
@@ -710,6 +760,12 @@ void Controller::ShowShields()
 
   session_manager_->is_locked = primary_shield_->HasGrab();
   nux::GetWindowCompositor().SetAlwaysOnFrontWindow(primary_shield_.GetPointer());
+
+  SetRetainOnExit(true);
+  shield_focus_armed_ = true;
+  shield_focus_capped_ = false;
+  shield_focus_reasserts_ = 0;
+  AssertShieldFocus(false);
   animation::StartOrReverse(fade_animator_, animation::Direction::FORWARD);
 }
 
@@ -721,6 +777,9 @@ void Controller::SimulateActivity()
 
 void Controller::OnUnlockRequested()
 {
+  takeover_lock_pending_ = false;
+  takeover_grab_timeout_.reset();
+  StopLockGuard();
   pending_prompt_lock_ = false;
   lockscreen_timeout_.reset();
   screensaver_post_lock_timeout_.reset();
@@ -731,20 +790,231 @@ void Controller::OnUnlockRequested()
   user_authenticator_->AuthenticateCancel();
 }
 
+void Controller::RetryTakeoverGrab()
+{
+  if (takeover_grab_timeout_)
+    return;
+
+  takeover_grab_timeout_.reset(new glib::Timeout(TAKEOVER_GRAB_RETRY, [this] {
+    if (!takeover_lock_pending_ || session_manager_->is_locked())
+    {
+      takeover_grab_timeout_.reset();
+      return false;
+    }
+
+    if (primary_shield_.IsValid())
+      primary_shield_->RetryGrab();
+
+    return true;
+  }));
+}
+
+// Unity's own lock only: the guard covers the session while compiz restarts.
+void Controller::StartLockGuard()
+{
+  if (test_mode_ || IsDelegating())
+    return;
+
+  // The same session Unity follows: XDG_SESSION_ID, else the user's display session (unity7.service has no
+  // XDG_SESSION_ID).
+  const char* session = g_getenv("XDG_SESSION_ID");
+
+  if (session && *session)
+  {
+    lock_guard_unit_ = LockGuardUnit(session);
+    CallSystemdUser("RestartUnit", lock_guard_unit_);
+    return;
+  }
+
+  auto proxy = std::make_shared<glib::DBusProxy>("org.freedesktop.login1", "/org/freedesktop/login1/user/self",
+                                                 "org.freedesktop.login1.User", G_BUS_TYPE_SYSTEM);
+  proxy->GetProperty("Display", [this, proxy] (GVariant* variant) {
+    if (!variant || g_variant_n_children(variant) < 2 || !session_manager_->is_locked())
+      return;
+
+    glib::Variant id(g_variant_get_child_value(variant, 0), glib::StealRef());
+    lock_guard_unit_ = LockGuardUnit(id.GetString());
+
+    if (!lock_guard_unit_.empty())
+      CallSystemdUser("RestartUnit", lock_guard_unit_);
+  });
+}
+
+// Called on an authenticated unlock only.
+void Controller::StopLockGuard()
+{
+  if (test_mode_ || lock_guard_unit_.empty())
+    return;
+
+  auto const unit = lock_guard_unit_;
+
+  auto* bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, nullptr);
+
+  if (!bus)
+    return;
+
+  g_dbus_connection_call(bus, LOCK_GUARD_NAME, LOCK_GUARD_PATH, LOCK_GUARD_NAME, "Disarm", nullptr, nullptr,
+                         G_DBUS_CALL_FLAGS_NO_AUTO_START, LOCK_GUARD_DISARM_TIMEOUT, nullptr,
+                         [] (GObject* source, GAsyncResult* res, gpointer data) {
+    std::unique_ptr<std::string> unit(static_cast<std::string*>(data));
+    GVariant* reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), res, nullptr);
+
+    if (reply)
+      g_variant_unref(reply);
+
+    CallSystemdUser("StopUnit", *unit);
+  }, new std::string(unit));
+  g_object_unref(bus);
+}
+
+// A guard holding the session after a compiz restart gives the grab to this Unity, at most once a second.
+void Controller::RequestLockGuardHandOver()
+{
+  if (test_mode_ || IsDelegating() || !session_manager_->logind_locked_hint())
+    return;
+
+  gint64 now = g_get_monotonic_time();
+
+  if (now - last_hand_over_request_ < G_USEC_PER_SEC)
+    return;
+
+  last_hand_over_request_ = now;
+
+  auto* bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, nullptr);
+
+  if (!bus)
+    return;
+
+  g_dbus_connection_call(bus, LOCK_GUARD_NAME, LOCK_GUARD_PATH, LOCK_GUARD_NAME, "RequestHandOver", nullptr, nullptr,
+                         G_DBUS_CALL_FLAGS_NO_AUTO_START, 1000, nullptr, nullptr, nullptr);
+  g_object_unref(bus);
+}
+
 void Controller::HideShields()
 {
   if (!IsLocked())
     return;
+
+  shield_focus_armed_ = false;
+  hidden_shield_windows_.clear();
+
+  for (auto const& shield : shields_)
+    hidden_shield_windows_.push_back(shield->GetInputWindowId());
 
   std::for_each(shields_.begin(), shields_.end(), [](nux::ObjectPtr<Shield> const& shield) {
     shield->UnGrabPointer();
     shield->UnGrabKeyboard();
   });
 
+  SetRetainOnExit(false);
   WindowManager::Default().RestoreInputFocus();
+  WindowManager::Default().EnsureInputFocusOutside(hidden_shield_windows_);
   animation::StartOrReverse(fade_animator_, animation::Direction::BACKWARD);
 
   BackgroundEffectHelper::blur_type = old_blur_type_;
+}
+
+void Controller::SetRetainOnExit(bool retain)
+{
+  if (test_mode_)
+    return;
+
+  XSetCloseDownMode(nux::GetGraphicsDisplay()->GetX11Display(), retain ? RetainTemporary : DestroyAll);
+  XFlush(nux::GetGraphicsDisplay()->GetX11Display());
+  WindowManager::Default().SetRetainOnExit(retain);
+}
+
+bool Controller::IsShieldInputWindow(Window window) const
+{
+  for (auto const& shield : shields_)
+  {
+    if (shield.IsValid() && shield->GetInputWindowId() == window)
+      return true;
+  }
+
+  return false;
+}
+
+// While locked, X focus stays on the primary shield with no revert target: if compiz dies, keys go nowhere.
+void Controller::AssertShieldFocus(bool from_focus_out)
+{
+  if (test_mode_ || !shield_focus_armed_ || shield_focus_capped_ || !primary_shield_.IsValid())
+    return;
+
+  Display* dpy = nux::GetGraphicsDisplay()->GetX11Display();
+  Window target = primary_shield_->GetInputWindowId();
+  Window focus;
+  int revert;
+  XWindowAttributes attrs;
+
+  XGetInputFocus(dpy, &focus, &revert);
+
+  if ((IsShieldInputWindow(focus) && revert == RevertToNone) || !target ||
+      !XGetWindowAttributes(dpy, target, &attrs) || attrs.map_state != IsViewable)
+    return;
+
+  if (from_focus_out)
+  {
+    gint64 now = g_get_monotonic_time();
+
+    if (now - shield_focus_period_start_ >= G_USEC_PER_SEC)
+    {
+      shield_focus_period_start_ = now;
+      shield_focus_reasserts_ = 0;
+    }
+
+    if (++shield_focus_reasserts_ > 10)
+    {
+      shield_focus_capped_ = true;
+      LOG_WARN(logger) << "The lockscreen keeps losing the input focus; no longer taking it back";
+      return;
+    }
+  }
+
+  XSetInputFocus(dpy, target, RevertToNone, CurrentTime);
+  XFlush(dpy);
+}
+
+void Controller::EnsureFocusLeftShields()
+{
+  if (test_mode_ || hidden_shield_windows_.empty())
+    return;
+
+  XSync(nux::GetGraphicsDisplay()->GetX11Display(), False);
+  WindowManager::Default().EnsureInputFocusOutside(hidden_shield_windows_);
+  hidden_shield_windows_.clear();
+}
+
+std::vector<Window> Controller::LockedShieldInputWindows() const
+{
+  std::vector<Window> windows;
+
+  if (!shield_focus_armed_)
+    return windows;
+
+  for (auto const& shield : shields_)
+  {
+    if (shield.IsValid())
+      windows.push_back(shield->GetInputWindowId());
+  }
+
+  return windows;
+}
+
+void Controller::OnXEvent(XEvent const& event)
+{
+  if (!shield_focus_armed_)
+    return;
+
+  if (event.type == FocusOut && (event.xfocus.mode == NotifyNormal || event.xfocus.mode == NotifyWhileGrabbed) &&
+      IsShieldInputWindow(event.xfocus.window))
+  {
+    AssertShieldFocus(true);
+  }
+  else if (event.type == MapNotify && IsShieldInputWindow(event.xmap.window))
+  {
+    AssertShieldFocus(false);
+  }
 }
 
 bool Controller::IsLocked() const

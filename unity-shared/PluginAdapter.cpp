@@ -1468,6 +1468,25 @@ bool PluginAdapter::RestoreInputFocus()
   return false;
 }
 
+// While locked, compiz's windows outlive a crash of compiz so that input cannot reach the windows below.
+void PluginAdapter::SetRetainOnExit(bool retain)
+{
+  XSetCloseDownMode(m_Screen->dpy(), retain ? RetainTemporary : DestroyAll);
+  XFlush(m_Screen->dpy());
+}
+
+void PluginAdapter::EnsureInputFocusOutside(std::vector<Window> const& windows)
+{
+  Window focus;
+  int revert;
+
+  XSync(m_Screen->dpy(), False);
+  XGetInputFocus(m_Screen->dpy(), &focus, &revert);
+
+  if (focus == None || std::find(windows.begin(), windows.end(), focus) != windows.end())
+    m_Screen->focusDefaultWindow();
+}
+
 void PluginAdapter::MoveResizeWindow(Window window_id, nux::Geometry geometry)
 {
   int w, h;

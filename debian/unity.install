@@ -6,7 +6,10 @@ usr/lib/*/unity/unity-active-plugins-safety-check
 usr/lib/*/unity/compiz-config-profile-setter
 usr/lib/*/unity/compiz-profile-selector
 usr/lib/*/unity/*-prestart-check
+usr/lib/*/unity/unity-lock-guard
 usr/lib/systemd/user/unity7.service
+usr/lib/systemd/user/unity-lock-guard@.service
+usr/lib/systemd/user/unity-lock-guard-fallback@.service
 usr/share/man/*/unity.1
 usr/share/compiz
 usr/share/compizconfig
