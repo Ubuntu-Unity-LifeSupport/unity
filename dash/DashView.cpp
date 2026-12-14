@@ -40,6 +40,7 @@
 #include "unity-shared/UnitySettings.h"
 #include "unity-shared/WindowManager.h"
 #include "unity-shared/FileManager.h"
+#include "unity-shared/AppLaunchContext.h"
 
 namespace unity
 {
@@ -1298,7 +1299,16 @@ bool DashView::DoFallbackActivation(std::string const& uri)
     return application_starter_->Launch(appname, last_activated_timestamp_);
   }
   else
-    return gtk_show_uri_on_window(NULL, uri.c_str(), last_activated_timestamp_, NULL);
+  {
+    auto context = CreateAppLaunchContext(last_activated_timestamp_);
+    glib::Error error;
+    g_app_info_launch_default_for_uri(uri.c_str(), glib::object_cast<GAppLaunchContext>(context), &error);
+
+    if (error)
+      LOG_WARN(logger) << "Unable to open " << uri << ": " << error;
+
+    return !error;
+  }
 
   return false;
 }
