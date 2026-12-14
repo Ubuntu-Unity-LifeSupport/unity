@@ -21,7 +21,9 @@
 #include <NuxCore/Logger.h>
 
 #define GNOME_DESKTOP_USE_UNSTABLE_API
+extern "C" {
 #include <libgnome-desktop/gnome-systemd.h>
+}
 
 namespace unity
 {
