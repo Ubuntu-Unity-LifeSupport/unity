@@ -1,3 +1,14 @@
+unity (7.7.1+26.04.20260306-0ubuntu3+unity22) resolute; urgency=medium
+
+  * lockscreen: keep mouse clicks on the lockscreen while the session is
+    locked. While the session is locked, the lock guard also takes
+    pointer presses that the lockscreen does not hold at that moment, so
+    they no longer reach a window; the lockscreen also takes the keyboard
+    on its own when it cannot take the pointer at once, and keeps
+    retrying the pointer (UNITY-20261215-001).
+
+ -- Ubuntu Unity Life Support <mihail.rozshko@gmail.com>  Wed, 16 Dec 2026 01:12:02 +0000
+
 unity (7.7.1+26.04.20260306-0ubuntu3+unity21) resolute; urgency=medium
 
   * Launch applications into their own systemd scopes
