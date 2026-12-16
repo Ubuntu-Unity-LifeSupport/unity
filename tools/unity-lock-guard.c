@@ -2,7 +2,8 @@
  * unity-lock-guard: keeps the session covered while Unity's lockscreen is gone because compiz is restarting.
  *
  * Started by Unity (unity-lock-guard@<session id>.service) once its lockscreen is locked. While ARMED it holds
- * nothing and waits for compiz to lose the _NET_WM_CM_S0 selection. Then it grabs keyboard and pointer, maps a
+ * only a passive grab of the pointer buttons on the root window and waits for compiz to lose the _NET_WM_CM_S0
+ * selection. Then it grabs keyboard and pointer, maps a
  * black cover window on top (HOLDING) and keeps them until the restarted Unity asks for them (RequestHandOver)
  * and reports itself locked, or until an authenticated unlock (logind's Unlock signal for this session). After
  * 20 s without a hand-over it asks LightDM to lock the session (FALLBACK) and keeps holding.
@@ -58,6 +59,13 @@ typedef struct
   guint startup_timer;
   guint kill_timer;
   gint64 startup_false_since;
+
+  gboolean root_grab;
+  pid_t alive_pid;
+  XID alive_owner_client;
+  GArray *alive_clients;
+  guint swallowed;
+  gint64 swallow_logged;
 } Guard;
 
 static const char introspection_xml[] =
@@ -129,9 +137,13 @@ kill_retained (Display *dpy)
   XSync (dpy, False);
 }
 
+static void release_root_grab (Guard *g);
+
 static void
 quit (Guard *g, const char *why)
 {
+  if (g->dpy)
+    release_root_grab (g);
   g_message ("exit: %s", why);
   if (g->dpy)
     kill_retained (g->dpy);
@@ -166,6 +178,225 @@ selection_owner_pid (Guard *g)
   }
 
   return pid;
+}
+
+/* The X client ids of a pid (pid > 0), or the client of one window (pid <= 0). FALSE on an XRes failure. */
+static gboolean
+client_ids (Guard *g, pid_t pid, Window window, GArray *out)
+{
+  XResClientIdSpec spec;
+  XResClientIdValue *values = NULL;
+  long n = 0;
+
+  spec.client = pid > 0 ? None : window;
+  spec.mask = XRES_CLIENT_ID_PID_MASK;
+
+  if (XResQueryClientIds (g->dpy, 1, &spec, &n, &values) != Success)
+    return FALSE;
+
+  for (long i = 0; i < n; i++)
+  {
+    if (pid <= 0 || XResGetClientPid (&values[i]) == pid)
+      g_array_append_val (out, values[i].spec.client);
+  }
+  XResClientIdsDestroy (n, values);
+  return TRUE;
+}
+
+/* What "compiz is alive" means for a press on the root grab: recorded on entering ARMED and at a hand-over. */
+static void
+record_alive (Guard *g, pid_t pid)
+{
+  Window owner = XGetSelectionOwner (g->dpy, g->cm_atom);
+
+  g_array_set_size (g->alive_clients, 0);
+  g->alive_pid = pid;
+  g->alive_owner_client = None;
+
+  if (pid > 0)
+  {
+    if (!client_ids (g, pid, None, g->alive_clients))
+      g_array_set_size (g->alive_clients, 0);
+  }
+  else if (owner != None)
+  {
+    GArray *ids = g_array_new (FALSE, FALSE, sizeof (XID));
+
+    g_message ("no pid for the compositor's X client: owner-only check");
+    if (client_ids (g, 0, owner, ids) && ids->len > 0)
+      g->alive_owner_client = g_array_index (ids, XID, 0);
+    g_array_free (ids, TRUE);
+  }
+}
+
+/* A server round trip while the pointer is frozen: the owner is the recorded one and none of its connections went. */
+static gboolean
+still_alive (Guard *g)
+{
+  Window owner = XGetSelectionOwner (g->dpy, g->cm_atom);
+  GArray *now;
+  gboolean alive = TRUE;
+
+  if (owner == None)
+  {
+    g_message ("press: no compositor");
+    return FALSE;
+  }
+
+  now = g_array_new (FALSE, FALSE, sizeof (XID));
+
+  if (g->alive_pid > 0)
+  {
+    if (selection_owner_pid (g) != g->alive_pid || !client_ids (g, g->alive_pid, None, now))
+    {
+      g_message ("press: compositor is not pid %d", (int) g->alive_pid);
+      alive = FALSE;
+    }
+
+    for (guint i = 0; alive && i < g->alive_clients->len; i++)
+    {
+      XID id = g_array_index (g->alive_clients, XID, i);
+      gboolean found = FALSE;
+
+      for (guint j = 0; j < now->len && !found; j++)
+        found = g_array_index (now, XID, j) == id;
+
+      if (!found)
+      {
+        g_message ("press: X client 0x%lx of pid %d is gone", (unsigned long) id, (int) g->alive_pid);
+        alive = FALSE;
+      }
+    }
+  }
+  else if (!client_ids (g, 0, owner, now) || now->len == 0 ||
+           g_array_index (now, XID, 0) != g->alive_owner_client)
+  {
+    g_message ("press: the compositor's X client changed");
+    alive = FALSE;
+  }
+
+  g_array_free (now, TRUE);
+  return alive;
+}
+
+/* The root button grab: while armed, a press that no active grab takes comes to the guard first, wherever it lands. */
+
+static GArray *grab_errors;
+
+static int
+collect_error (Display *dpy, XErrorEvent *e)
+{
+  (void) dpy;
+  g_array_append_val (grab_errors, e->serial);
+  return 0;
+}
+
+static gboolean
+failed (unsigned long serial)
+{
+  for (guint i = 0; i < grab_errors->len; i++)
+  {
+    if (g_array_index (grab_errors, unsigned long, i) == serial)
+      return TRUE;
+  }
+  return FALSE;
+}
+
+static void
+grab_root_button (Guard *g, unsigned int button, unsigned int modifiers)
+{
+  XGrabButton (g->dpy, button, modifiers, g->root, False, ButtonPressMask, GrabModeSync, GrabModeAsync, None, None);
+}
+
+static void
+install_root_grab (Guard *g)
+{
+  int (*previous) (Display *, XErrorEvent *);
+  unsigned long any, serials[256];
+  guint uncovered = 0;
+
+  if (g->root_grab)
+    return;
+
+  XSync (g->dpy, False);
+  grab_errors = g_array_new (FALSE, FALSE, sizeof (unsigned long));
+  previous = XSetErrorHandler (collect_error);
+
+  any = NextRequest (g->dpy);
+  grab_root_button (g, AnyButton, AnyModifier);
+  XSync (g->dpy, False);
+
+  if (failed (any))
+  {
+    /* another client grabs some combination on the root: take every other one, AnyButton per mask first */
+    g_array_set_size (grab_errors, 0);
+    for (unsigned int mask = 0; mask < 256; mask++)
+    {
+      serials[mask] = NextRequest (g->dpy);
+      grab_root_button (g, AnyButton, mask);
+    }
+    XSync (g->dpy, False);
+
+    for (unsigned int mask = 0; mask < 256; mask++)
+    {
+      unsigned long buttons[9];
+
+      if (!failed (serials[mask]))
+        continue;
+
+      for (unsigned int b = 1; b <= 9; b++)
+      {
+        buttons[b - 1] = NextRequest (g->dpy);
+        grab_root_button (g, b, mask);
+      }
+      XSync (g->dpy, False);
+
+      for (unsigned int b = 1; b <= 9; b++)
+      {
+        if (failed (buttons[b - 1]))
+          uncovered++;
+      }
+    }
+    g_message ("root button grab: another client holds some combinations, %u button/modifier pairs uncovered",
+               uncovered);
+  }
+
+  XSetErrorHandler (previous);
+  g_array_free (grab_errors, TRUE);
+  grab_errors = NULL;
+  g->root_grab = TRUE;
+}
+
+/* First on every way out: a press frozen on the root grab must not outlive the guard's watch. */
+static void
+release_root_grab (Guard *g)
+{
+  if (!g->root_grab)
+    return;
+
+  XUngrabButton (g->dpy, AnyButton, AnyModifier, g->root);
+  XUngrabPointer (g->dpy, CurrentTime);
+  XSync (g->dpy, False);
+  g->root_grab = FALSE;
+}
+
+static void raise_cover (Guard *g);
+
+/* The guard's own grab is held: thaw any press frozen on the root grab, then drop the root grab (DC5 order). */
+static void
+took_grab (Guard *g, const char *how)
+{
+  g->grabbed = TRUE;
+  raise_cover (g);
+  g_message ("keyboard and pointer held%s", how);
+  XAllowEvents (g->dpy, AsyncPointer, CurrentTime);
+  if (g->root_grab)
+  {
+    XUngrabButton (g->dpy, AnyButton, AnyModifier, g->root);
+    g->root_grab = FALSE;
+  }
+  XSync (g->dpy, False);
+  kill_retained (g->dpy);
 }
 
 static void
@@ -228,11 +459,8 @@ on_grab_timer (gpointer data)
 
   if (try_grab (g))
   {
-    g->grabbed = TRUE;
-    raise_cover (g);
-    g_message ("keyboard and pointer held");
-    kill_retained (g->dpy);
     g->grab_timer = 0;
+    took_grab (g, "");
     return G_SOURCE_REMOVE;
   }
 
@@ -254,10 +482,7 @@ start_grabbing (Guard *g)
 
   if (try_grab (g))
   {
-    g->grabbed = TRUE;
-    raise_cover (g);
-    g_message ("keyboard and pointer held");
-    kill_retained (g->dpy);
+    took_grab (g, "");
     return;
   }
 
@@ -496,6 +721,8 @@ enter_armed (Guard *g)
   release_all (g);
   g->fallback_done = FALSE;
   set_state (g, STATE_ARMED);
+  record_alive (g, selection_owner_pid (g));
+  install_root_grab (g);
 }
 
 static gboolean
@@ -561,9 +788,65 @@ enter_holding (Guard *g)
 
 /* X events */
 
+static void handle_x_event (Guard *g, XEvent *ev);
+
+/* A press taken by the root grab, with the pointer frozen until this answers. */
+static void
+handle_press (Guard *g, XButtonEvent *press)
+{
+  XEvent sel;
+  gboolean alive;
+
+  if (g->state != STATE_ARMED)
+  {
+    if (g->state == STATE_HOLDING && !g->grabbed && try_grab (g))
+    {
+      clear_source (&g->grab_timer);
+      took_grab (g, " (press)");
+    }
+    XAllowEvents (g->dpy, AsyncPointer, press->time);
+    XFlush (g->dpy);
+    return;
+  }
+
+  alive = still_alive (g);
+
+  /* a selection change that arrived with the round trip comes first */
+  while (XCheckTypedEvent (g->dpy, g->xfixes_event_base + XFixesSelectionNotify, &sel))
+    handle_x_event (g, &sel);
+
+  /* alive: the lockscreen does not hold this press; drop it */
+  if (alive && g->state == STATE_ARMED)
+  {
+    gint64 now = g_get_monotonic_time ();
+
+    g->swallowed++;
+    if (now - g->swallow_logged >= G_USEC_PER_SEC)
+    {
+      g_message ("press swallowed (%u so far)", g->swallowed);
+      g->swallow_logged = now;
+    }
+    XAllowEvents (g->dpy, AsyncPointer, press->time);
+    XFlush (g->dpy);
+    return;
+  }
+
+  g_message ("press with the compositor gone: holding");
+  g->handed_to_pid = 0;
+  enter_holding (g);
+  XAllowEvents (g->dpy, AsyncPointer, press->time);
+  XFlush (g->dpy);
+}
+
 static void
 handle_x_event (Guard *g, XEvent *ev)
 {
+  if (ev->type == ButtonPress)
+  {
+    handle_press (g, &ev->xbutton);
+    return;
+  }
+
   if (ev->type == g->xfixes_event_base + XFixesSelectionNotify)
   {
     XFixesSelectionNotifyEvent *sn = (XFixesSelectionNotifyEvent *) ev;
@@ -686,10 +969,18 @@ method_call (GDBusConnection *conn, const char *sender, const char *path, const 
 
   if (g_strcmp0 (method, "RequestHandOver") == 0)
   {
-    pid_t pid = caller_pid (g, sender);
-    pid_t main_pid = unity7_main_pid (g);
+    pid_t pid, main_pid;
 
-    if (g->state != STATE_HOLDING || pid <= 0 || pid == g->refused_pid || pid != main_pid ||
+    if (g->state != STATE_HOLDING || g->root_grab)
+    {
+      g_dbus_method_invocation_return_dbus_error (invocation, GUARD_IFACE ".Refused", "hand-over refused");
+      return;
+    }
+
+    pid = caller_pid (g, sender);
+    main_pid = unity7_main_pid (g);
+
+    if (pid <= 0 || pid == g->refused_pid || pid != main_pid ||
         selection_owner_pid (g) != pid || pid == g->handed_to_pid)
     {
       if (pid > 0 && main_pid > 0 && pid != main_pid)
@@ -736,6 +1027,7 @@ on_logind_unlock (GDBusConnection *conn, const char *sender, const char *path, c
   Guard *g = data;
 
   /* authenticated: logind sends it on UnlockSession from root (LightDM) or this session's own user */
+  release_root_grab (g);
   release_all (g);
   quit (g, "logind Unlock");
 }
@@ -799,6 +1091,8 @@ startup_check (gpointer data)
   if (locked == 1)
   {
     set_state (g, STATE_ARMED);
+    record_alive (g, selection_owner_pid (g));
+    install_root_grab (g);
     emit_state (g);
     return G_SOURCE_REMOVE;
   }
@@ -1075,6 +1369,7 @@ main (int argc, char **argv)
 
   g->loop = g_main_loop_new (NULL, FALSE);
   g->state = STATE_ARMED;
+  g->alive_clients = g_array_new (FALSE, FALSE, sizeof (XID));
 
   g->system_bus = g_bus_get_sync (G_BUS_TYPE_SYSTEM, NULL, &error);
   g->session_bus = g->system_bus ? g_bus_get_sync (G_BUS_TYPE_SESSION, NULL, &error) : NULL;

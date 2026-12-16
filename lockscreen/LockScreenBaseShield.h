@@ -49,6 +49,7 @@ public:
 
   bool HasGrab() const;
   void RetryGrab() { GrabScreen(false); }
+  void CancelRegrab();
   virtual bool IsIndicatorOpen() const { return false; }
   virtual void ActivatePanel() {}
   using MockableBaseWindow::RemoveLayout;
@@ -79,6 +80,7 @@ protected:
   CofView* cof_view_;
   connection::Wrapper regrab_conn_;
   glib::Source::UniquePtr regrab_timeout_;
+  glib::Source::UniquePtr regrab_timer_;
 };
 
 } // lockscreen

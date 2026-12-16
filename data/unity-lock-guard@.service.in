@@ -8,3 +8,4 @@ Type=simple
 ExecStart=@UNITY_LIBDIR@/unity-lock-guard --session=%i
 Restart=on-failure
 RestartSec=0
+TimeoutStopSec=3s

@@ -902,6 +902,7 @@ void Controller::HideShields()
     hidden_shield_windows_.push_back(shield->GetInputWindowId());
 
   std::for_each(shields_.begin(), shields_.end(), [](nux::ObjectPtr<Shield> const& shield) {
+    shield->CancelRegrab();
     shield->UnGrabPointer();
     shield->UnGrabKeyboard();
   });

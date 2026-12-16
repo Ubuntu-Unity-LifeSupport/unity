@@ -62,7 +62,7 @@ BaseShield::BaseShield(session::Manager::Ptr const& session,
   });
 
   primary.changed.connect([this] (bool is_primary) {
-    regrab_conn_->disconnect();
+    CancelRegrab();
     is_primary ? ShowPrimaryView() : ShowSecondaryView();
     QueueRelayout();
     QueueDraw();
@@ -116,10 +116,14 @@ void BaseShield::GrabScreen(bool cancel_on_failure)
 {
   auto& wc = nux::GetWindowCompositor();
 
-  if (wc.GrabPointerAdd(this) && wc.GrabKeyboardAdd(this))
+  bool const pointer = wc.GrabPointerAdd(this);
+  bool const keyboard = wc.GrabKeyboardAdd(this);
+
+  if (pointer && keyboard)
   {
     regrab_conn_->disconnect();
     regrab_timeout_.reset();
+    regrab_timer_.reset();
     grabbed.emit();
   }
   else
@@ -127,14 +131,30 @@ void BaseShield::GrabScreen(bool cancel_on_failure)
     auto const& retry_cb = sigc::bind(sigc::mem_fun(this, &BaseShield::GrabScreen), false);
     regrab_conn_ = WindowManager::Default().screen_ungrabbed.connect(retry_cb);
 
+    // another client's grab does not end with a compiz ungrab: retry on a timer too
+    if (!regrab_timer_)
+    {
+      regrab_timer_.reset(new glib::Timeout(MAX_GRAB_WAIT, [this] {
+        GrabScreen(false);
+        return static_cast<bool>(regrab_timer_);
+      }));
+    }
+
     if (cancel_on_failure)
     {
       regrab_timeout_.reset(new glib::Timeout(MAX_GRAB_WAIT, [this] {
+        regrab_timer_.reset();
         grab_failed.emit();
         return false;
       }));
     }
   }
+}
+
+void BaseShield::CancelRegrab()
+{
+  regrab_conn_->disconnect();
+  regrab_timer_.reset();
 }
 
 void BaseShield::UpdateBackgroundTexture()
