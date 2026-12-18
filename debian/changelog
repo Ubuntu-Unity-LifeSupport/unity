@@ -1,3 +1,15 @@
+unity (7.7.1+26.04.20260306-0ubuntu3+unity23) resolute; urgency=medium
+
+  * dash: keep a Return pressed before the first results arrive. During
+    the session's first search the scopes are still starting, and a
+    Return made then launched nothing. It is now kept for that search's
+    text and scope and activates the first result when the search
+    finishes, unless 5 s pass, another key or mouse button is pressed,
+    the text or scope changes, or the dash closes. A Return made with
+    results present works as before (UNITY-20261215-004).
+
+ -- Ubuntu Unity Life Support <mihail.rozshko@gmail.com>  Fri, 18 Dec 2026 18:58:38 +0000
+
 unity (7.7.1+26.04.20260306-0ubuntu3+unity22) resolute; urgency=medium
 
   * lockscreen: keep mouse clicks on the lockscreen while the session is
