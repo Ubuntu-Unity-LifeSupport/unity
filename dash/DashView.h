@@ -120,6 +120,10 @@ private:
   bool DoFallbackActivation(std::string const& uri);
   bool LaunchApp(std::string const& appname);
   void OnEntryActivated();
+  std::pair<std::string, std::string> CurrentSearch() const;
+  void SetPendingActivation(gint64 return_time);
+  void CancelPendingActivation();
+  void ActivateFirstOrWait();
   std::string AnalyseScopeURI(std::string const& uri);
   void UpdateScopeFilter(std::string scope_id, std::string filter, std::string value);
   void UpdateScopeFilterValue(Filter::Ptr filter, std::string value);
@@ -172,8 +176,17 @@ private:
 
   LocalResult last_activated_result_;
   guint64 last_activated_timestamp_;
-  bool activate_on_finish_;
+  struct PendingActivation
+  {
+    std::string scope_id;
+    std::string search_string;
+    gint64 return_time;
+  };
+  std::unique_ptr<PendingActivation> pending_activation_;
+  std::pair<std::string, std::string> search_in_flight_;
   glib::Source::UniquePtr activate_delay_;
+  glib::Source::UniquePtr pending_activation_deadline_;
+  unsigned pending_activation_timeout_;
   bool visible_;
   bool neko_mode_;
 

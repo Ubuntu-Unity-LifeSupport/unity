@@ -27,6 +27,7 @@
 
 #include <glib/gi18n-lib.h>
 #include <gtk/gtk.h>
+#include <X11/keysym.h>
 
 #include <NuxCore/Logger.h>
 #include <UnityCore/GLibWrapper.h>
@@ -62,6 +63,24 @@ const RawPixel PREVIEW_CONTAINER_TRIANGLE_WIDTH = 14_em;
 const RawPixel PREVIEW_CONTAINER_TRIANGLE_HEIGHT = 12_em;
 
 const int MAX_ENTRY_ACTIVATE_WAIT_TIMEOUT = 300;
+const unsigned MAX_PENDING_ACTIVATION_TIMEOUT = 5000;
+
+bool KeepsPendingActivation(unsigned long keysym)
+{
+  switch (keysym)
+  {
+    case XK_Return:
+    case XK_KP_Enter:
+    case XK_ISO_Level3_Shift:
+    case XK_ISO_Level5_Shift:
+    case XK_Mode_switch:
+    case XK_Num_Lock:
+    case XK_Scroll_Lock:
+      return true;
+    default:
+      return keysym >= XK_Shift_L && keysym <= XK_Hyper_R;
+  }
+}
 }
 
 // This is so we can access some protected members in nux::VLayout and
@@ -122,7 +141,7 @@ DashView::DashView(Scopes::Ptr const& scopes, ApplicationStarter::Ptr const& app
   , preview_displaying_(false)
   , preview_navigation_mode_(previews::Navigation::NONE)
   , last_activated_timestamp_(0)
-  , activate_on_finish_(false)
+  , pending_activation_timeout_(MAX_PENDING_ACTIVATION_TIMEOUT)
   , visible_(false)
   , neko_mode_(false)
   , opening_column_x_(-1)
@@ -441,6 +460,8 @@ void DashView::AboutToShow()
 
 void DashView::AboutToHide()
 {
+  CancelPendingActivation();
+
   if (BackgroundEffectHelper::blur_type == BLUR_STATIC)
   {
     content_geo_ = {0, 0, 0, 0};
@@ -1114,7 +1135,7 @@ void DashView::UpdateScopeFilterValue(Filter::Ptr filter, std::string value)
 
 void DashView::OnSearchChanged(std::string const& search_string)
 {
-  activate_on_finish_ = false;
+  CancelPendingActivation();
 }
 
 void DashView::OnLiveSearchReached(std::string const& search_string)
@@ -1125,11 +1146,14 @@ void DashView::OnLiveSearchReached(std::string const& search_string)
 
   if (active_scope_view_->PerformSearch(search_string, sigc::mem_fun(this, &DashView::OnScopeSearchFinished)))
   {
+    search_in_flight_ = {active_scope_view_->scope()->id(), search_string};
     activate_delay_.reset(new glib::Timeout(MAX_ENTRY_ACTIVATE_WAIT_TIMEOUT, [this] {
-      if (activate_on_finish_)
+      if (pending_activation_)
       {
-        activate_on_finish_ = false;
-        active_scope_view_->ActivateFirst();
+        if (std::make_pair(pending_activation_->scope_id, pending_activation_->search_string) == CurrentSearch())
+          ActivateFirstOrWait();
+        else
+          CancelPendingActivation();
       }
 
       activate_delay_.reset();
@@ -1145,6 +1169,9 @@ void DashView::OnScopeSearchFinished(std::string const& scope_id, std::string co
   if (scope_pos == scope_views_.end() || scope_pos->second != active_scope_view_)
     return;
 
+  if (search_in_flight_ == std::make_pair(scope_id, search_string))
+    search_in_flight_ = {};
+
   if (search_string == search_bar_->search_string)
   {
     if (err)
@@ -1154,9 +1181,10 @@ void DashView::OnScopeSearchFinished(std::string const& scope_id, std::string co
 
     search_bar_->SetSearchFinished();
 
-    if (activate_on_finish_)
+    if (pending_activation_ && pending_activation_->scope_id == scope_id &&
+        pending_activation_->search_string == search_string)
     {
-      activate_on_finish_ = false;
+      CancelPendingActivation();
       activate_delay_.reset();
 
       if (!err)
@@ -1204,6 +1232,8 @@ void DashView::OnScopeAdded(Scope::Ptr const& scope, int position)
 
 void DashView::OnScopeBarActivated(std::string const& id)
 {
+  CancelPendingActivation();
+
   if (scope_views_.find(id) == scope_views_.end())
   {
     LOG_WARN(logger) << "Unable to find Scope " << id;
@@ -1340,11 +1370,55 @@ void DashView::OnEntryActivated()
       }
     }
 
+    CancelPendingActivation();
+
     if (!activate_delay_ && !search_bar_->in_live_search())
-      active_scope_view_->ActivateFirst();
+      ActivateFirstOrWait();
     else
-      activate_on_finish_ = true;
+      SetPendingActivation(g_get_monotonic_time());
   }
+}
+
+std::pair<std::string, std::string> DashView::CurrentSearch() const
+{
+  if (!active_scope_view_.IsValid() || !active_scope_view_->scope())
+    return {};
+
+  return {active_scope_view_->scope()->id(), search_bar_->search_string()};
+}
+
+void DashView::SetPendingActivation(gint64 return_time)
+{
+  gint64 remaining = static_cast<gint64>(pending_activation_timeout_) - (g_get_monotonic_time() - return_time) / 1000;
+
+  if (remaining <= 0)
+    return;
+
+  auto const& search = CurrentSearch();
+  pending_activation_.reset(new PendingActivation{search.first, search.second, return_time});
+  pending_activation_deadline_.reset(new glib::Timeout(static_cast<unsigned>(remaining), [this] {
+    pending_activation_.reset();
+    pending_activation_deadline_.reset();
+    return false;
+  }));
+}
+
+void DashView::CancelPendingActivation()
+{
+  pending_activation_.reset();
+  pending_activation_deadline_.reset();
+}
+
+void DashView::ActivateFirstOrWait()
+{
+  gint64 return_time = pending_activation_ ? pending_activation_->return_time : g_get_monotonic_time();
+  CancelPendingActivation();
+
+  if (active_scope_view_->ActivateFirst())
+    return;
+
+  if (!search_in_flight_.first.empty() && search_in_flight_ == CurrentSearch())
+    SetPendingActivation(return_time);
 }
 
 // Keyboard navigation
@@ -1499,6 +1573,9 @@ nux::Area* DashView::FindKeyFocusArea(unsigned int key_symbol,
                                       unsigned long x11_key_code,
                                       unsigned long special_keys_state)
 {
+  if (key_symbol == nux::NUX_KEYDOWN && pending_activation_ && !KeepsPendingActivation(x11_key_code))
+    CancelPendingActivation();
+
   // Only care about states of Alt, Ctrl, Super, Shift, not the lock keys
   special_keys_state &= (nux::NUX_STATE_ALT | nux::NUX_STATE_CTRL |
                          nux::NUX_STATE_SUPER | nux::NUX_STATE_SHIFT);
@@ -1680,6 +1757,10 @@ nux::Area* DashView::FindKeyFocusArea(unsigned int key_symbol,
 
 nux::Area* DashView::FindAreaUnderMouse(const nux::Point& mouse_position, nux::NuxEventType event_type)
 {
+  if (pending_activation_ && (event_type == nux::NUX_MOUSE_PRESSED || event_type == nux::NUX_MOUSE_DOUBLECLICK ||
+                              event_type == nux::NUX_MOUSE_WHEEL))
+    CancelPendingActivation();
+
   nux::Area* view = nullptr;
 
   if (overlay_window_buttons_->GetGeometry().IsInside(mouse_position))

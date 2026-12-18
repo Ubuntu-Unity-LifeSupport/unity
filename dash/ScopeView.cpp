@@ -997,10 +997,10 @@ void ScopeView::PerformPageNavigation(ScrollDir dir)
   scroll_view_->page_direction.emit(dir);
 }
 
-void ScopeView::ActivateFirst()
+bool ScopeView::ActivateFirst()
 {
   if (!scope_)
-    return;
+    return false;
 
   Results::Ptr results = scope_->results;
   if (results->count())
@@ -1021,7 +1021,7 @@ void ScopeView::ActivateFirst()
       {
         Result result(*it);
         result_view->Activate(result, result_view->GetIndexForLocalResult(result), ResultView::ActivateType::DIRECT);
-        return;
+        return true;
       }
     }
 
@@ -1031,8 +1031,11 @@ void ScopeView::ActivateFirst()
     {
       result_activated.emit(ResultView::ActivateType::DIRECT, LocalResult(result), nullptr, "");
       scope_->Activate(result);
+      return true;
     }
   }
+
+  return false;
 }
 
 // Keyboard navigation

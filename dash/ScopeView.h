@@ -65,7 +65,7 @@ public:
   void JumpToTop();
   void PerformPageNavigation(ScrollDir dir);
 
-  virtual void ActivateFirst();
+  virtual bool ActivateFirst();
 
   nux::ROProperty<std::string> search_string;
   nux::Property<bool> filters_expanded;
