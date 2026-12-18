@@ -34,6 +34,9 @@
 #include "unity-shared/PanelStyle.h"
 
 #include "test_mock_scope.h"
+#include "test_utils.h"
+
+#include <X11/keysym.h>
 
 using namespace unity;
 using namespace unity::dash;
@@ -54,6 +57,78 @@ const char* scopes_default[] =  { "testscope1.scope",
                                   NULL };
 
 }
+
+struct HeldSearches
+{
+  static std::vector<std::pair<std::string, ScopeProxyInterface::SearchCallback>>& Get()
+  {
+    static std::vector<std::pair<std::string, ScopeProxyInterface::SearchCallback>> searches;
+    return searches;
+  }
+};
+
+class HoldingScopeProxy : public MockScopeProxy
+{
+public:
+  HoldingScopeProxy() : MockScopeProxy("", "", 0) {}
+
+  void Search(std::string const& search_hint, glib::HintsMap const&, SearchCallback const& callback, GCancellable*) override
+  {
+    HeldSearches::Get().push_back({search_hint, callback});
+  }
+};
+
+class HoldingScope : public Scope
+{
+public:
+  HoldingScope(ScopeData::Ptr const& scope_data)
+    : Scope(scope_data)
+  {
+    Init();
+  }
+
+  ScopeProxyInterface::Ptr CreateProxyInterface() const override
+  {
+    return ScopeProxyInterface::Ptr(new HoldingScopeProxy());
+  }
+};
+
+class HoldingGSettingsScopes : public MockGSettingsScopes
+{
+public:
+  HoldingGSettingsScopes(const char* scopes_settings[])
+    : MockGSettingsScopes(scopes_settings)
+  {}
+
+protected:
+  Scope::Ptr CreateScope(ScopeData::Ptr const& scope_data) override
+  {
+    return Scope::Ptr(new HoldingScope(scope_data));
+  }
+};
+
+class CountingScopeView : public ScopeView
+{
+public:
+  CountingScopeView(Scope::Ptr const& scope)
+    : ScopeView(scope, nullptr)
+    , has_results(false)
+    , calls(0)
+    , activations(0)
+  {}
+
+  bool ActivateFirst() override
+  {
+    ++calls;
+    if (has_results)
+      ++activations;
+    return has_results;
+  }
+
+  bool has_results;
+  int calls;
+  int activations;
+};
 
 struct MockApplicationStarter : public unity::ApplicationStarter {
   typedef std::shared_ptr<MockApplicationStarter> Ptr;
@@ -78,7 +153,66 @@ public:
 
     using DashView::scope_views_;
     using DashView::scope_bar_;
+    using DashView::search_bar_;
+    using DashView::active_scope_view_;
+    using DashView::pending_activation_timeout_;
+    using DashView::OnEntryActivated;
+    using DashView::FindKeyFocusArea;
+    using DashView::FindAreaUnderMouse;
   };
+
+  struct PendingSetup
+  {
+    nux::ObjectPtr<MockDashView> view;
+    nux::ObjectPtr<CountingScopeView> scope_view;
+  };
+
+  // The active scope gets a view that counts activations; its searches are held until FinishSearch.
+  PendingSetup SetupSearch(std::string const& text)
+  {
+    HeldSearches::Get().clear();
+    Scopes::Ptr scopes(new HoldingGSettingsScopes(scopes_default));
+    PendingSetup setup;
+    setup.view = new MockDashView(scopes, application_starter_);
+    setup.view->scope_bar_->Activate("testscope1.scope");
+    setup.scope_view = new CountingScopeView(scopes->GetScope("testscope1.scope"));
+    setup.view->scope_views_["testscope1.scope"] = setup.scope_view;
+    setup.view->active_scope_view_ = setup.scope_view;
+    setup.view->search_bar_->search_string = text;
+    Utils::WaitUntilMSec([text] {
+      for (auto const& search : HeldSearches::Get())
+        if (search.first == text)
+          return true;
+      return false;
+    }, true, 2000, "search not started");
+    return setup;
+  }
+
+  // Completes the held search for text, reporting it as finished for reported (default: text).
+  static void FinishSearch(std::string const& text, bool with_error = false, std::string reported = "")
+  {
+    for (auto const& search : HeldSearches::Get())
+    {
+      if (search.first == text)
+      {
+        glib::Error error;
+        if (with_error)
+        {
+          GError** real_err = &error;
+          *real_err = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_FAILED, "failed");
+        }
+        search.second(reported.empty() ? text : reported, glib::HintsMap(), error);
+        return;
+      }
+    }
+    FAIL() << "no search for " << text;
+  }
+
+  // Past the 300 ms window started with the search.
+  static void WaitPastActivateWindow()
+  {
+    Utils::WaitForTimeoutMSec(400);
+  }
 
 protected:
   dash::Style dash_style_;
@@ -121,6 +255,205 @@ TEST_F(TestDashView, TestScopeBarIsInvisibleWithCommandScope)
   view->scope_bar_->Activate("commands.scope");
 
   EXPECT_FALSE(view->scope_bar_->IsVisible());
+}
+
+TEST_F(TestDashView, ReturnAfterWindowWithoutResultsActivatesWhenSearchFinishes)
+{
+  auto setup = SetupSearch("xterm");
+  WaitPastActivateWindow();
+
+  setup.view->OnEntryActivated();
+  EXPECT_EQ(setup.scope_view->activations, 0);
+
+  setup.scope_view->has_results = true;
+  FinishSearch("xterm");
+  EXPECT_EQ(setup.scope_view->activations, 1);
+}
+
+TEST_F(TestDashView, ReturnInsideWindowWithoutResultsActivatesWhenSearchFinishes)
+{
+  auto setup = SetupSearch("xterm");
+
+  setup.view->OnEntryActivated();
+  WaitPastActivateWindow();
+  EXPECT_EQ(setup.scope_view->activations, 0);
+  EXPECT_GE(setup.scope_view->calls, 1);
+
+  setup.scope_view->has_results = true;
+  FinishSearch("xterm");
+  EXPECT_EQ(setup.scope_view->activations, 1);
+}
+
+TEST_F(TestDashView, ReturnWithResultsActivatesAtOnce)
+{
+  auto setup = SetupSearch("xterm");
+  WaitPastActivateWindow();
+  setup.scope_view->has_results = true;
+
+  setup.view->OnEntryActivated();
+  EXPECT_EQ(setup.scope_view->activations, 1);
+
+  FinishSearch("xterm");
+  EXPECT_EQ(setup.scope_view->activations, 1);
+}
+
+TEST_F(TestDashView, ReturnInsideWindowWithResultsActivatesWhenWindowEnds)
+{
+  auto setup = SetupSearch("xterm");
+  setup.scope_view->has_results = true;
+
+  setup.view->OnEntryActivated();
+  EXPECT_EQ(setup.scope_view->activations, 0);
+
+  WaitPastActivateWindow();
+  EXPECT_EQ(setup.scope_view->activations, 1);
+
+  FinishSearch("xterm");
+  EXPECT_EQ(setup.scope_view->activations, 1);
+}
+
+TEST_F(TestDashView, PendingReturnDroppedOnTextChange)
+{
+  auto setup = SetupSearch("xterm");
+  WaitPastActivateWindow();
+  setup.view->OnEntryActivated();
+
+  setup.view->search_bar_->search_string = "xterm2";
+  setup.view->search_bar_->search_string = "xterm";
+  setup.scope_view->has_results = true;
+  FinishSearch("xterm");
+  EXPECT_EQ(setup.scope_view->activations, 0);
+}
+
+TEST_F(TestDashView, PendingReturnDroppedAfterDeadline)
+{
+  auto setup = SetupSearch("xterm");
+  setup.view->pending_activation_timeout_ = 200;
+  WaitPastActivateWindow();
+  setup.view->OnEntryActivated();
+
+  Utils::WaitForTimeoutMSec(300);
+  setup.scope_view->has_results = true;
+  FinishSearch("xterm");
+  EXPECT_EQ(setup.scope_view->activations, 0);
+}
+
+TEST_F(TestDashView, PendingReturnDroppedOnKeyDown)
+{
+  auto setup = SetupSearch("xterm");
+  WaitPastActivateWindow();
+  setup.view->OnEntryActivated();
+
+  setup.view->FindKeyFocusArea(nux::NUX_KEYDOWN, XK_Down, 0);
+  setup.scope_view->has_results = true;
+  FinishSearch("xterm");
+  EXPECT_EQ(setup.scope_view->activations, 0);
+}
+
+TEST_F(TestDashView, PendingReturnKeptOnKeyReleaseModifierAndEnter)
+{
+  auto setup = SetupSearch("xterm");
+  WaitPastActivateWindow();
+  setup.view->OnEntryActivated();
+
+  setup.view->FindKeyFocusArea(nux::NUX_KEYUP, XK_Return, 0);
+  setup.view->FindKeyFocusArea(nux::NUX_KEYDOWN, XK_Return, 0);
+  setup.view->FindKeyFocusArea(nux::NUX_KEYDOWN, XK_Shift_L, 0);
+  setup.view->FindKeyFocusArea(nux::NUX_KEYUP, XK_Down, 0);
+  setup.scope_view->has_results = true;
+  FinishSearch("xterm");
+  EXPECT_EQ(setup.scope_view->activations, 1);
+}
+
+TEST_F(TestDashView, PendingReturnDroppedOnMousePressNotMotion)
+{
+  auto setup = SetupSearch("xterm");
+  WaitPastActivateWindow();
+  setup.view->OnEntryActivated();
+
+  setup.view->FindAreaUnderMouse(nux::Point(10, 10), nux::NUX_MOUSE_MOVE);
+  setup.view->OnEntryActivated();
+  setup.view->FindAreaUnderMouse(nux::Point(10, 10), nux::NUX_MOUSE_PRESSED);
+  setup.scope_view->has_results = true;
+  FinishSearch("xterm");
+  EXPECT_EQ(setup.scope_view->activations, 0);
+}
+
+TEST_F(TestDashView, PendingReturnKeptOnMouseMotion)
+{
+  auto setup = SetupSearch("xterm");
+  WaitPastActivateWindow();
+  setup.view->OnEntryActivated();
+
+  setup.view->FindAreaUnderMouse(nux::Point(10, 10), nux::NUX_MOUSE_MOVE);
+  setup.scope_view->has_results = true;
+  FinishSearch("xterm");
+  EXPECT_EQ(setup.scope_view->activations, 1);
+}
+
+TEST_F(TestDashView, PendingReturnDroppedOnHide)
+{
+  auto setup = SetupSearch("xterm");
+  WaitPastActivateWindow();
+  setup.view->OnEntryActivated();
+
+  setup.view->AboutToHide();
+  setup.scope_view->has_results = true;
+  FinishSearch("xterm");
+  EXPECT_EQ(setup.scope_view->activations, 0);
+}
+
+TEST_F(TestDashView, PendingReturnNotActivatedByOtherSearch)
+{
+  auto setup = SetupSearch("xterm");
+  WaitPastActivateWindow();
+  setup.view->OnEntryActivated();
+
+  setup.scope_view->has_results = true;
+  FinishSearch("xterm", false, "x");
+  EXPECT_EQ(setup.scope_view->activations, 0);
+
+  FinishSearch("xterm");
+  EXPECT_EQ(setup.scope_view->activations, 1);
+}
+
+TEST_F(TestDashView, PendingReturnDroppedOnSearchError)
+{
+  auto setup = SetupSearch("xterm");
+  WaitPastActivateWindow();
+  setup.view->OnEntryActivated();
+
+  setup.scope_view->has_results = true;
+  FinishSearch("xterm", true);
+  FinishSearch("xterm");
+  EXPECT_EQ(setup.scope_view->activations, 0);
+}
+
+TEST_F(TestDashView, PendingReturnNotReArmedAfterEmptyFinish)
+{
+  auto setup = SetupSearch("xterm");
+  WaitPastActivateWindow();
+  setup.view->OnEntryActivated();
+  int calls = setup.scope_view->calls;
+
+  FinishSearch("xterm");
+  EXPECT_EQ(setup.scope_view->calls, calls + 1);
+
+  setup.scope_view->has_results = true;
+  FinishSearch("xterm");
+  EXPECT_EQ(setup.scope_view->activations, 0);
+}
+
+TEST_F(TestDashView, ReturnAfterSearchFinishedWithoutResultsIsNotKept)
+{
+  auto setup = SetupSearch("xterm");
+  WaitPastActivateWindow();
+  FinishSearch("xterm");
+
+  setup.view->OnEntryActivated();
+  setup.scope_view->has_results = true;
+  FinishSearch("xterm");
+  EXPECT_EQ(setup.scope_view->activations, 0);
 }
 
 }
