@@ -9,7 +9,7 @@ unity (7.7.1+26.04.20260306-0ubuntu3+unity23) resolute; urgency=medium
     results present works as before; when the dash still shows rows of
     an earlier search, such as the home page's recent applications, a
     fast Return can still activate one of them, as before
-    (UNITY-20261215-004; LP: #1154364, UNITY-20261218-002).
+    (UNITY-20261215-004; Launchpad bug 1154364, UNITY-20261218-002).
 
  -- Ubuntu Unity Life Support <mihail.rozshko@gmail.com>  Fri, 18 Dec 2026 18:58:38 +0000
 
