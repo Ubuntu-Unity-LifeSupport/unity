@@ -6,7 +6,10 @@ unity (7.7.1+26.04.20260306-0ubuntu3+unity23) resolute; urgency=medium
     text and scope and activates the first result when the search
     finishes, unless 5 s pass, another key or mouse button is pressed,
     the text or scope changes, or the dash closes. A Return made with
-    results present works as before (UNITY-20261215-004).
+    results present works as before; when the dash still shows rows of
+    an earlier search, such as the home page's recent applications, a
+    fast Return can still activate one of them, as before
+    (UNITY-20261215-004; LP: #1154364, UNITY-20261218-002).
 
  -- Ubuntu Unity Life Support <mihail.rozshko@gmail.com>  Fri, 18 Dec 2026 18:58:38 +0000
 
