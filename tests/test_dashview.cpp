@@ -32,6 +32,7 @@
 #include "dash/ApplicationStarter.h"
 #include "unity-shared/DashStyle.h"
 #include "unity-shared/PanelStyle.h"
+#include "unity-shared/UScreen.h"
 
 #include "test_mock_scope.h"
 #include "test_utils.h"
@@ -398,6 +399,18 @@ TEST_F(TestDashView, PendingReturnDroppedOnHide)
   setup.view->OnEntryActivated();
 
   setup.view->AboutToHide();
+  setup.scope_view->has_results = true;
+  FinishSearch("xterm");
+  EXPECT_EQ(setup.scope_view->activations, 0);
+}
+
+TEST_F(TestDashView, PendingReturnDroppedOnResume)
+{
+  auto setup = SetupSearch("xterm");
+  WaitPastActivateWindow();
+  setup.view->OnEntryActivated();
+
+  UScreen::GetDefault()->resuming.emit();
   setup.scope_view->has_results = true;
   FinishSearch("xterm");
   EXPECT_EQ(setup.scope_view->activations, 0);
