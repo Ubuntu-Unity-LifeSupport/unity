@@ -169,6 +169,7 @@ private:
   nux::ObjectPtr<ScopeView> preview_scope_view_;
   connection::Wrapper scope_can_refine_connection_;
   connection::Wrapper key_nav_focus_change_connection_;
+  connection::Wrapper resuming_connection_;
 
   // Drawing related
   nux::Geometry content_geo_;

@@ -39,6 +39,7 @@
 #include "unity-shared/PreviewStyle.h"
 #include "unity-shared/UBusMessages.h"
 #include "unity-shared/UnitySettings.h"
+#include "unity-shared/UScreen.h"
 #include "unity-shared/WindowManager.h"
 #include "unity-shared/FileManager.h"
 #include "unity-shared/AppLaunchContext.h"
@@ -63,7 +64,7 @@ const RawPixel PREVIEW_CONTAINER_TRIANGLE_WIDTH = 14_em;
 const RawPixel PREVIEW_CONTAINER_TRIANGLE_HEIGHT = 12_em;
 
 const int MAX_ENTRY_ACTIVATE_WAIT_TIMEOUT = 300;
-const unsigned MAX_PENDING_ACTIVATION_TIMEOUT = 5000;
+const unsigned MAX_PENDING_ACTIVATION_TIMEOUT = 10000;
 
 bool KeepsPendingActivation(unsigned long keysym)
 {
@@ -177,6 +178,8 @@ DashView::DashView(Scopes::Ptr const& scopes, ApplicationStarter::Ptr const& app
   }
 
   // If nux resets the focus, we need to set it back to the default focus item.
+  resuming_connection_ = UScreen::GetDefault()->resuming.connect(sigc::mem_fun(this, &DashView::CancelPendingActivation));
+
   key_nav_focus_change_connection_ = nux::GetWindowCompositor().key_nav_focus_change.connect([this](nux::Area *area, bool has_focus, nux::KeyNavDirection direction) {
     if (visible_ && !area)
       nux::GetWindowCompositor().SetKeyFocusArea(default_focus());
