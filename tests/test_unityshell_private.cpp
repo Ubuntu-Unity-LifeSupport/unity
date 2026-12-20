@@ -105,3 +105,121 @@ TEST(TestUnityshellPrivate, TestCreateActionString)
   EXPECT_EQ(impl::CreateActionString("<Super>", '1', impl::ActionModifiers::USE_SHIFT_NUMPAD), "<Super><Shift>KP_1");
 }
 
+
+// UNITY-20261220-002: the lock stamp names its session; only a stamp of an ended session is dropped.
+namespace
+{
+using impl::LockStampAction;
+using impl::LockStampRead;
+using impl::LockStampSession;
+using impl::LockedHintValue;
+
+impl::LockStampDecision Decide(bool automatic, LockStampRead read, std::string const& stamp, std::string const& current,
+                               LockStampSession stamped = LockStampSession::UNKNOWN,
+                               LockedHintValue hint = LockedHintValue::UNKNOWN)
+{
+  return impl::DecideLockStamp(automatic, read, stamp, current, stamped, hint);
+}
+
+void ExpectDecision(impl::LockStampDecision d, LockStampAction action, int row)
+{
+  EXPECT_EQ(d.action, action);
+  EXPECT_EQ(d.row, row);
+}
+}
+
+TEST(TestUnityshellPrivate, LockStampNoStamp)
+{
+  ExpectDecision(Decide(false, LockStampRead::MISSING, "", "5"), LockStampAction::NONE, 0);
+  ExpectDecision(Decide(true, LockStampRead::MISSING, "", "5"), LockStampAction::NONE, 0);
+}
+
+TEST(TestUnityshellPrivate, LockStampAutomaticLoginAlwaysPrompts)
+{
+  ExpectDecision(Decide(true, LockStampRead::READ, "3", "5", LockStampSession::GONE, LockedHintValue::NO),
+                 LockStampAction::PROMPT, 1);
+  ExpectDecision(Decide(true, LockStampRead::UNREADABLE, "", ""), LockStampAction::PROMPT, 1);
+}
+
+TEST(TestUnityshellPrivate, LockStampUnreadablePrompts)
+{
+  ExpectDecision(Decide(false, LockStampRead::UNREADABLE, "", "5", LockStampSession::GONE, LockedHintValue::NO),
+                 LockStampAction::PROMPT, 2);
+}
+
+TEST(TestUnityshellPrivate, LockStampEmptyPrompts)
+{
+  ExpectDecision(Decide(false, LockStampRead::READ, "", "5", LockStampSession::GONE, LockedHintValue::NO),
+                 LockStampAction::PROMPT, 3);
+}
+
+TEST(TestUnityshellPrivate, LockStampGarbagePrompts)
+{
+  ExpectDecision(Decide(false, LockStampRead::READ, "3\n", "5", LockStampSession::GONE, LockedHintValue::NO),
+                 LockStampAction::PROMPT, 4);
+  ExpectDecision(Decide(false, LockStampRead::READ, "../x", "5", LockStampSession::GONE, LockedHintValue::NO),
+                 LockStampAction::PROMPT, 4);
+  ExpectDecision(Decide(false, LockStampRead::READ, std::string(65, '1'), "5", LockStampSession::GONE,
+                        LockedHintValue::NO), LockStampAction::PROMPT, 4);
+}
+
+TEST(TestUnityshellPrivate, LockStampCurrentSessionUnknownPrompts)
+{
+  // Also the case of a session whose Display is not ours: its id is not used.
+  ExpectDecision(Decide(false, LockStampRead::READ, "3", "", LockStampSession::GONE, LockedHintValue::NO),
+                 LockStampAction::PROMPT, 5);
+}
+
+TEST(TestUnityshellPrivate, LockStampSameSessionPrompts)
+{
+  ExpectDecision(Decide(false, LockStampRead::READ, "5", "5", LockStampSession::GONE, LockedHintValue::NO),
+                 LockStampAction::PROMPT, 6);
+  ExpectDecision(Decide(false, LockStampRead::READ, "c2", "c2"), LockStampAction::PROMPT, 6);
+}
+
+TEST(TestUnityshellPrivate, LockStampEndedSessionRemoved)
+{
+  ExpectDecision(Decide(false, LockStampRead::READ, "3", "5", LockStampSession::GONE, LockedHintValue::NO),
+                 LockStampAction::REMOVE, 7);
+  ExpectDecision(Decide(false, LockStampRead::READ, "3", "5", LockStampSession::CLOSING, LockedHintValue::NO),
+                 LockStampAction::REMOVE, 7);
+}
+
+TEST(TestUnityshellPrivate, LockStampOtherSessionOtherwisePrompts)
+{
+  // A live other session, a lookup error or a spent deadline, or a current session that may be locked.
+  ExpectDecision(Decide(false, LockStampRead::READ, "3", "5", LockStampSession::ALIVE, LockedHintValue::NO),
+                 LockStampAction::PROMPT, 8);
+  ExpectDecision(Decide(false, LockStampRead::READ, "3", "5", LockStampSession::ERROR, LockedHintValue::NO),
+                 LockStampAction::PROMPT, 8);
+  ExpectDecision(Decide(false, LockStampRead::READ, "3", "5", LockStampSession::UNKNOWN, LockedHintValue::NO),
+                 LockStampAction::PROMPT, 8);
+  ExpectDecision(Decide(false, LockStampRead::READ, "3", "5", LockStampSession::GONE, LockedHintValue::YES),
+                 LockStampAction::PROMPT, 8);
+  ExpectDecision(Decide(false, LockStampRead::READ, "3", "5", LockStampSession::GONE, LockedHintValue::UNKNOWN),
+                 LockStampAction::PROMPT, 8);
+}
+
+TEST(TestUnityshellPrivate, LockStampSessionIdFormat)
+{
+  EXPECT_TRUE(impl::IsPlainSessionId("3"));
+  EXPECT_TRUE(impl::IsPlainSessionId("c12"));
+  EXPECT_TRUE(impl::IsPlainSessionId(std::string(64, 'a')));
+  EXPECT_FALSE(impl::IsPlainSessionId(""));
+  EXPECT_FALSE(impl::IsPlainSessionId(std::string(65, 'a')));
+  EXPECT_FALSE(impl::IsPlainSessionId("3 "));
+  EXPECT_FALSE(impl::IsPlainSessionId("_33"));
+}
+
+TEST(TestUnityshellPrivate, LockStampSameXDisplay)
+{
+  EXPECT_TRUE(impl::SameXDisplay(":0", ":0"));
+  EXPECT_TRUE(impl::SameXDisplay(":0", ":0.0"));
+  EXPECT_TRUE(impl::SameXDisplay(":1.0", ":1"));
+  EXPECT_FALSE(impl::SameXDisplay(":0", ":1"));
+  EXPECT_FALSE(impl::SameXDisplay(":0", ""));
+  EXPECT_FALSE(impl::SameXDisplay("", ""));
+  EXPECT_FALSE(impl::SameXDisplay(":10", ":1"));
+  EXPECT_FALSE(impl::SameXDisplay("localhost:10.0", ":10"));
+  EXPECT_TRUE(impl::SameXDisplay("localhost:10.0", "localhost:10"));
+}

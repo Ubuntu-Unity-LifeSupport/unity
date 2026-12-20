@@ -40,5 +40,76 @@ std::string CreateActionString(std::string const& modifiers,
   return ret;
 }
 
+bool IsPlainSessionId(std::string const& id)
+{
+  if (id.empty() || id.size() > 64)
+    return false;
+
+  for (char c : id)
+  {
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')))
+      return false;
+  }
+
+  return true;
+}
+
+namespace
+{
+// ":0.0" and ":0" name the same display; nothing else is normalised.
+std::string WithoutScreen(std::string const& display)
+{
+  auto colon = display.rfind(':');
+  auto dot = display.rfind('.');
+
+  if (colon != std::string::npos && dot != std::string::npos && dot > colon + 1 && dot + 1 < display.size() &&
+      display.find_first_not_of("0123456789", dot + 1) == std::string::npos)
+    return display.substr(0, dot);
+
+  return display;
+}
+}
+
+bool SameXDisplay(std::string const& a, std::string const& b)
+{
+  if (a.empty() || b.empty())
+    return false;
+
+  return WithoutScreen(a) == WithoutScreen(b);
+}
+
+// Rows as in UNITY-20261220-002 DESIGN.md: any doubt prompts; a stamp is dropped only for a session that is gone.
+LockStampDecision DecideLockStamp(bool automatic_login, LockStampRead read, std::string const& stamp_id,
+                                  std::string const& current_id, LockStampSession stamped_session,
+                                  LockedHintValue current_locked_hint)
+{
+  if (read == LockStampRead::MISSING)
+    return {LockStampAction::NONE, 0};
+
+  if (automatic_login)
+    return {LockStampAction::PROMPT, 1};
+
+  if (read == LockStampRead::UNREADABLE)
+    return {LockStampAction::PROMPT, 2};
+
+  if (stamp_id.empty())
+    return {LockStampAction::PROMPT, 3};
+
+  if (!IsPlainSessionId(stamp_id))
+    return {LockStampAction::PROMPT, 4};
+
+  if (!IsPlainSessionId(current_id))
+    return {LockStampAction::PROMPT, 5};
+
+  if (stamp_id == current_id)
+    return {LockStampAction::PROMPT, 6};
+
+  if ((stamped_session == LockStampSession::GONE || stamped_session == LockStampSession::CLOSING) &&
+      current_locked_hint == LockedHintValue::NO)
+    return {LockStampAction::REMOVE, 7};
+
+  return {LockStampAction::PROMPT, 8};
+}
+
 } // namespace impl
 } // namespace unity
