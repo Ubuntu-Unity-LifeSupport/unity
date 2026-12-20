@@ -40,6 +40,24 @@ std::string CreateActionString(std::string const& modifiers,
                                char shortcut,
                                ActionModifiers flag = ActionModifiers::NONE);
 
+// Unity's lock stamp at startup: it names the logind session that was locked.
+enum class LockStampRead { MISSING, UNREADABLE, READ };
+enum class LockStampSession { UNKNOWN, GONE, CLOSING, ALIVE, ERROR };
+enum class LockedHintValue { UNKNOWN, NO, YES };
+enum class LockStampAction { NONE, PROMPT, REMOVE };
+
+struct LockStampDecision
+{
+  LockStampAction action;
+  int row;
+};
+
+bool IsPlainSessionId(std::string const& id);
+bool SameXDisplay(std::string const& a, std::string const& b);
+LockStampDecision DecideLockStamp(bool automatic_login, LockStampRead read, std::string const& stamp_id,
+                                  std::string const& current_id, LockStampSession stamped_session,
+                                  LockedHintValue current_locked_hint);
+
 } // namespace impl
 } // namespace unity
 
