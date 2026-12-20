@@ -1,3 +1,17 @@
+unity (7.7.1+26.04.20260306-0ubuntu3+unity25) resolute; urgency=medium
+
+  * unityshell: a session ended while Unity's own lockscreen was up no
+    longer makes the next session of the user start locked. The lock
+    stamp in $XDG_RUNTIME_DIR now names the logind session it was
+    written in (only a session whose Display is Unity's own), and at
+    startup a stamp naming another session is dropped only when that
+    session is gone or closing and the current session is not locked.
+    A restarted Unity under a locked session, an automatic login after a
+    reboot and every doubtful case still lock as before
+    (UNITY-20261220-002).
+
+ -- Ubuntu Unity Life Support <mihail.rozshko@gmail.com>  Sun, 20 Dec 2026 05:08:08 +0000
+
 unity (7.7.1+26.04.20260306-0ubuntu3+unity24) resolute; urgency=medium
 
   * shutdown: when a screen lock is requested while the log-out, restart or
