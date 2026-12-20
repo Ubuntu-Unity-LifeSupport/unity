@@ -40,7 +40,10 @@ struct TestSessionController : testing::Test
     : animation_controller(tick_source)
     , manager(std::make_shared<testing::NiceMock<MockManager>>())
     , controller(manager)
+    , now(0)
+    , session_active(true)
   {
+    manager->is_session_active.SetGetterFunction([this] { return session_active; });
     ON_CALL(*manager, CanLock()).WillByDefault(testing::Return(true));
     ON_CALL(*manager, CanShutdown()).WillByDefault(testing::Return(true));
   }
@@ -54,11 +57,22 @@ struct TestSessionController : testing::Test
     using Controller::view_window_;
   };
 
+  // The tick source takes an absolute time: advance a running clock.
+  void Tick(unsigned microseconds)
+  {
+    now += microseconds;
+    tick_source.tick(now);
+  }
+
   nux::NuxTimerTickSource tick_source;
   nux::animation::AnimationController animation_controller;
   MockManager::Ptr manager ;
   ControllerWrap controller;
+  gint64 now;
+  bool session_active;
 };
+
+const unsigned FULL_FADE = 150 * 1000; // longer than the 100 ms fade
 
 TEST_F(TestSessionController, Construct)
 {
@@ -117,17 +131,17 @@ TEST_F(TestSessionController, Hide)
 TEST_F(TestSessionController, ShowWhileHidingKeepsTheView)
 {
   controller.Show(View::Mode::SHUTDOWN, false);
-  tick_source.tick(ANIMATION_DURATION);
+  Tick(FULL_FADE);
   ASSERT_TRUE(controller.Visible());
 
   // A button was pressed and the view is fading out...
   controller.Hide();
-  tick_source.tick(ANIMATION_DURATION / 3);
+  Tick(ANIMATION_DURATION / 3);
   ASSERT_TRUE(controller.Visible());
 
   // ...when the session manager asks again, listing inhibitors.
   controller.Show(View::Mode::SHUTDOWN, true);
-  tick_source.tick(ANIMATION_DURATION);
+  Tick(FULL_FADE);
 
   EXPECT_TRUE(controller.Visible());
   EXPECT_TRUE(controller.view_->have_inhibitors());
@@ -204,6 +218,115 @@ TEST_F(TestSessionController, HidesAndCancelOnClickOutside)
   controller.view_window_->mouse_down_outside_pointer_grab_area.emit(0, 0, 0, 0);
   tick_source.tick(ANIMATION_DURATION);
   EXPECT_FALSE(controller.Visible());
+}
+
+TEST_F(TestSessionController, LockRequestCancelsAndHides)
+{
+  controller.Show(View::Mode::FULL);
+  Tick(FULL_FADE);
+  ASSERT_TRUE(controller.Visible());
+
+  EXPECT_CALL(*manager, CancelAction());
+  manager->logind_lock_requested.emit();
+  Tick(FULL_FADE);
+  EXPECT_FALSE(controller.Visible());
+}
+
+TEST_F(TestSessionController, LockRequestWhileHiddenDoesNothing)
+{
+  EXPECT_CALL(*manager, CancelAction()).Times(0);
+  manager->logind_lock_requested.emit();
+  EXPECT_FALSE(controller.Visible());
+}
+
+TEST_F(TestSessionController, LockRequestAfterTheDialogClosedDoesNothing)
+{
+  controller.Show(View::Mode::LOGOUT);
+  Tick(FULL_FADE);
+  controller.Hide();
+  Tick(FULL_FADE);
+  ASSERT_FALSE(controller.Visible());
+
+  EXPECT_CALL(*manager, CancelAction()).Times(0);
+  manager->logind_lock_requested.emit();
+}
+
+TEST_F(TestSessionController, LockRequestWhileFadingOutDoesNotCancel)
+{
+  controller.Show(View::Mode::LOGOUT);
+  Tick(FULL_FADE);
+  ASSERT_TRUE(controller.Visible());
+
+  // A button recorded its action and the view is fading out.
+  controller.Hide();
+  Tick(ANIMATION_DURATION / 3);
+  ASSERT_TRUE(controller.Visible());
+
+  EXPECT_CALL(*manager, CancelAction()).Times(0);
+  manager->logind_lock_requested.emit();
+  Tick(FULL_FADE);
+  EXPECT_FALSE(controller.Visible());
+}
+
+TEST_F(TestSessionController, TwoLockRequestsCancelOnce)
+{
+  controller.Show(View::Mode::FULL);
+  Tick(FULL_FADE);
+  ASSERT_TRUE(controller.Visible());
+
+  EXPECT_CALL(*manager, CancelAction()).Times(1);
+  manager->logind_lock_requested.emit();
+  manager->logind_lock_requested.emit();
+  Tick(FULL_FADE);
+  EXPECT_FALSE(controller.Visible());
+}
+
+TEST_F(TestSessionController, LockRequestWhileFadingInCancels)
+{
+  controller.Show(View::Mode::SHUTDOWN);
+  Tick(ANIMATION_DURATION / 3);
+  ASSERT_TRUE(controller.Visible());
+
+  EXPECT_CALL(*manager, CancelAction());
+  manager->logind_lock_requested.emit();
+  Tick(FULL_FADE);
+  EXPECT_FALSE(controller.Visible());
+}
+
+TEST_F(TestSessionController, LockRequestWhileLockedDoesNotCancel)
+{
+  manager->is_locked = true;
+  controller.Show(View::Mode::LOGOUT);
+  Tick(FULL_FADE);
+  ASSERT_TRUE(controller.Visible());
+
+  EXPECT_CALL(*manager, CancelAction()).Times(0);
+  manager->logind_lock_requested.emit();
+  Tick(FULL_FADE);
+  EXPECT_TRUE(controller.Visible());
+}
+
+TEST_F(TestSessionController, LockRequestWhileInactiveDoesNotCancel)
+{
+  session_active = false;
+  controller.Show(View::Mode::LOGOUT);
+  Tick(FULL_FADE);
+  ASSERT_TRUE(controller.Visible());
+
+  EXPECT_CALL(*manager, CancelAction()).Times(0);
+  manager->logind_lock_requested.emit();
+  Tick(FULL_FADE);
+  EXPECT_TRUE(controller.Visible());
+}
+
+TEST_F(TestSessionController, LockRequestAfterDestructionDoesNothing)
+{
+  size_t before = manager->logind_lock_requested.size();
+  { Controller dummy(manager); }
+  ASSERT_EQ(before, manager->logind_lock_requested.size());
+
+  EXPECT_CALL(*manager, CancelAction()).Times(0);
+  manager->logind_lock_requested.emit();
 }
 
 } // session

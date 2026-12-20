@@ -58,6 +58,14 @@ Controller::Controller(session::Manager::Ptr const& manager)
 
   manager_->cancel_requested.connect(sigc::mem_fun(this, &Controller::Hide));
 
+  // A lock request closes a shown dialog as the user's close button does, so
+  // whichever screen locker is in use can take the grabs. A dialog shown while
+  // the session is locked or inactive is left alone.
+  manager_->logind_lock_requested.connect(sigc::track_obj([this] {
+    if (Visible() && animation::GetDirection(fade_animator_) == animation::Direction::FORWARD && !InputBlocked())
+      CancelAndHide();
+  }, *this));
+
   // The grabs can be refused while another client holds them, e.g. a locker
   // when the dialog was requested from an inactive VT: retry once it can work.
   manager_->logind_locked_hint.changed.connect(sigc::track_obj([this] (bool locked) { if (!locked) RetryGrabNow(); }, *this));
