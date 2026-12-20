@@ -1,3 +1,12 @@
+unity (7.7.1+26.04.20260306-0ubuntu3+unity24) resolute; urgency=medium
+
+  * shutdown: when a screen lock is requested while the log-out, restart or
+    shut-down dialog is open, the dialog now closes and its request is
+    cancelled, also when another program (light-locker) is the screen
+    locker, as Unity's own lock screen already did (UNITY-20261220-004).
+
+ -- Ubuntu Unity Life Support <mihail.rozshko@gmail.com>  Sun, 20 Dec 2026 02:17:36 +0000
+
 unity (7.7.1+26.04.20260306-0ubuntu3+unity23) resolute; urgency=medium
 
   * dash: keep a Return pressed before the first results arrive. During
