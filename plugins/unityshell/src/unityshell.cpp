@@ -60,6 +60,8 @@
 
 #include <glib/gi18n-lib.h>
 #include <glib/gstdio.h>
+#include <gio/gio.h>
+#include <unistd.h>
 #include <gtk/gtk.h>
 #include <gdk/gdk.h>
 #include <gdk/gdkx.h>
@@ -4181,9 +4183,14 @@ void UnityScreen::OnScreenUnlocked()
 
 std::string UnityScreen::GetLockStampFile() const
 {
+  return GetLockStampFile(session_->AutomaticLogin());
+}
+
+std::string UnityScreen::GetLockStampFile(bool automatic_login) const
+{
   std::string cache_dir;
 
-  if (session_->AutomaticLogin())
+  if (automatic_login)
     cache_dir = DesktopUtilities::GetUserCacheDirectory();
   else
     cache_dir = DesktopUtilities::GetUserRuntimeDirectory();
@@ -4203,8 +4210,11 @@ void UnityScreen::SaveLockStamp(bool save)
 
   if (save)
   {
+    if (lock_stamp_session_.empty())
+      LOG_INFO(logger) << "Lock stamp written without a session id: the session was not determined at startup";
+
     glib::Error error;
-    g_file_set_contents(file_path.c_str(), "", 0, &error);
+    g_file_set_contents(file_path.c_str(), lock_stamp_session_.c_str(), -1, &error);
 
     if (error)
     {
@@ -4217,6 +4227,231 @@ void UnityScreen::SaveLockStamp(bool save)
     {
       LOG_ERROR(logger) << "Impossible to delete the unity locked stamp file";
     }
+  }
+}
+
+namespace
+{
+const char* const LOGIN1_NAME = "org.freedesktop.login1";
+const char* const LOGIN1_PATH = "/org/freedesktop/login1";
+const char* const LOGIN1_MANAGER = "org.freedesktop.login1.Manager";
+const char* const LOGIN1_SESSION = "org.freedesktop.login1.Session";
+const char* const LOGIN1_NO_SUCH_SESSION = "org.freedesktop.login1.NoSuchSession";
+
+int RemainingMs(gint64 deadline)
+{
+  gint64 left = (deadline - g_get_monotonic_time()) / 1000;
+  return left > 0 ? static_cast<int>(left) : 0;
+}
+
+// A login1 call bounded by the deadline: nullptr on an error, a timeout or a spent deadline.
+GVariant* Login1Call(GDBusConnection* bus, std::string const& path, const char* iface, const char* method,
+                     GVariant* params, const GVariantType* reply_type, gint64 deadline,
+                     std::string* error_name = nullptr)
+{
+  int ms = RemainingMs(deadline);
+
+  if (!ms)
+  {
+    if (params)
+      g_variant_unref(g_variant_ref_sink(params));
+    return nullptr;
+  }
+
+  GError* error = nullptr;
+  GVariant* reply = g_dbus_connection_call_sync(bus, LOGIN1_NAME, path.c_str(), iface, method, params, reply_type,
+                                                G_DBUS_CALL_FLAGS_NO_AUTO_START, ms, nullptr, &error);
+
+  if (error)
+  {
+    if (error_name)
+    {
+      gchar* name = g_dbus_error_get_remote_error(error);
+      *error_name = name ? name : "";
+      g_free(name);
+    }
+
+    g_error_free(error);
+  }
+
+  return reply;
+}
+
+GVariant* Login1Property(GDBusConnection* bus, std::string const& path, const char* iface, const char* property,
+                         gint64 deadline)
+{
+  GVariant* reply = Login1Call(bus, path, "org.freedesktop.DBus.Properties", "Get",
+                               g_variant_new("(ss)", iface, property), G_VARIANT_TYPE("(v)"), deadline);
+
+  if (!reply)
+    return nullptr;
+
+  GVariant* value = nullptr;
+  g_variant_get(reply, "(v)", &value);
+  g_variant_unref(reply);
+  return value;
+}
+}
+
+// The lock stamp names the logind session it was written in (UNITY-20261220-002). A stamp left by an ended session
+// no longer locks the next session; every doubt still prompts, and an automatic login keeps the old behaviour.
+// Called before the main loop runs, so no lock can be taken before lock_stamp_session_ is set.
+void UnityScreen::CheckLockStampAtStartup()
+{
+  // AccountsService has its own timeouts: asked once, outside the login1 deadline.
+  bool const automatic_login = session_->AutomaticLogin();
+  gint64 const deadline = g_get_monotonic_time() + G_USEC_PER_SEC;
+  const char* env_display = g_getenv("DISPLAY");
+  std::string const display = env_display ? env_display : "";
+  std::string session_display;
+  std::string session_path;
+  std::string session_id;
+  GDBusConnection* bus = g_bus_get_sync(G_BUS_TYPE_SYSTEM, nullptr, nullptr);
+
+  if (bus)
+  {
+    // The session Unity follows: XDG_SESSION_ID, else the user's display session (unity7.service has no
+    // XDG_SESSION_ID); GetSessionByPID cannot map a process of a user service.
+    const char* env_id = g_getenv("XDG_SESSION_ID");
+
+    if (env_id && *env_id)
+    {
+      if (GVariant* reply = Login1Call(bus, LOGIN1_PATH, LOGIN1_MANAGER, "GetSession", g_variant_new("(s)", env_id),
+                                       G_VARIANT_TYPE("(o)"), deadline))
+      {
+        const gchar* path = nullptr;
+        g_variant_get(reply, "(&o)", &path);
+        session_id = env_id;
+        session_path = path ? path : "";
+        g_variant_unref(reply);
+      }
+    }
+    else if (GVariant* reply = Login1Call(bus, LOGIN1_PATH, LOGIN1_MANAGER, "GetUser",
+                                          g_variant_new("(u)", static_cast<guint32>(getuid())),
+                                          G_VARIANT_TYPE("(o)"), deadline))
+    {
+      const gchar* user_path = nullptr;
+      g_variant_get(reply, "(&o)", &user_path);
+
+      if (GVariant* value = Login1Property(bus, user_path, "org.freedesktop.login1.User", "Display", deadline))
+      {
+        const gchar* id = nullptr;
+        const gchar* path = nullptr;
+        g_variant_get(value, "(&s&o)", &id, &path);
+
+        if (id && *id && path && g_strcmp0(path, "/") != 0)
+        {
+          session_id = id;
+          session_path = path;
+        }
+
+        g_variant_unref(value);
+      }
+
+      g_variant_unref(reply);
+    }
+
+    // Only a session whose X display is ours: an ssh or another desktop's session must not name the stamp.
+    if (!session_path.empty())
+    {
+      if (GVariant* value = Login1Property(bus, session_path, LOGIN1_SESSION, "Display", deadline))
+      {
+        session_display = g_variant_get_string(value, nullptr);
+        g_variant_unref(value);
+      }
+    }
+
+    if (impl::IsPlainSessionId(session_id) && impl::SameXDisplay(session_display, display))
+      lock_stamp_session_ = session_id;
+  }
+
+  LOG_INFO(logger) << "Lock stamp session: '" << lock_stamp_session_ << "' (looked up '" << session_id
+                   << "', session Display '" << session_display << "', DISPLAY '" << display << "')";
+
+  std::string const file_path = GetLockStampFile(automatic_login);
+  auto read = impl::LockStampRead::MISSING;
+  std::string stamp_id;
+
+  if (!file_path.empty())
+  {
+    gchar* contents = nullptr;
+    GError* error = nullptr;
+
+    if (g_file_get_contents(file_path.c_str(), &contents, nullptr, &error))
+    {
+      read = impl::LockStampRead::READ;
+      stamp_id = contents ? contents : "";
+      g_free(contents);
+    }
+    else
+    {
+      if (!g_error_matches(error, G_FILE_ERROR, G_FILE_ERROR_NOENT))
+        read = impl::LockStampRead::UNREADABLE;
+      g_error_free(error);
+    }
+  }
+
+  auto stamped_session = impl::LockStampSession::UNKNOWN;
+  auto locked_hint = impl::LockedHintValue::UNKNOWN;
+
+  if (bus && read == impl::LockStampRead::READ && !automatic_login && impl::IsPlainSessionId(stamp_id) &&
+      !lock_stamp_session_.empty() && stamp_id != lock_stamp_session_)
+  {
+    std::string error_name;
+
+    if (GVariant* reply = Login1Call(bus, LOGIN1_PATH, LOGIN1_MANAGER, "GetSession",
+                                     g_variant_new("(s)", stamp_id.c_str()), G_VARIANT_TYPE("(o)"), deadline,
+                                     &error_name))
+    {
+      const gchar* path = nullptr;
+      g_variant_get(reply, "(&o)", &path);
+
+      if (GVariant* value = Login1Property(bus, path ? path : "", LOGIN1_SESSION, "State", deadline))
+      {
+        bool closing = g_strcmp0(g_variant_get_string(value, nullptr), "closing") == 0;
+        stamped_session = closing ? impl::LockStampSession::CLOSING : impl::LockStampSession::ALIVE;
+        g_variant_unref(value);
+      }
+      else
+      {
+        stamped_session = impl::LockStampSession::ERROR;
+      }
+
+      g_variant_unref(reply);
+    }
+    else
+    {
+      stamped_session = error_name == LOGIN1_NO_SUCH_SESSION ? impl::LockStampSession::GONE
+                                                             : impl::LockStampSession::ERROR;
+    }
+
+    if (GVariant* value = Login1Property(bus, session_path, LOGIN1_SESSION, "LockedHint", deadline))
+    {
+      locked_hint = g_variant_get_boolean(value) ? impl::LockedHintValue::YES : impl::LockedHintValue::NO;
+      g_variant_unref(value);
+    }
+  }
+
+  if (bus)
+    g_object_unref(bus);
+
+  auto decision = impl::DecideLockStamp(automatic_login, read, stamp_id, lock_stamp_session_, stamped_session,
+                                        locked_hint);
+
+  if (decision.action == impl::LockStampAction::NONE)
+    return;
+
+  LOG_INFO(logger) << "Lock stamp at startup: stamp '" << stamp_id << "', session '" << lock_stamp_session_
+                   << "', automatic login " << automatic_login << ", row " << decision.row << ": "
+                   << (decision.action == impl::LockStampAction::PROMPT ? "prompt" : "removed, it names an ended session");
+
+  if (decision.action == impl::LockStampAction::PROMPT)
+  {
+    session_->PromptLockScreen();
+  }
+  else if (g_unlink(file_path.c_str()) < 0)
+  {
+    LOG_ERROR(logger) << "Impossible to delete the stale unity locked stamp file";
   }
 }
 
@@ -4305,8 +4540,7 @@ void UnityScreen::InitUnityComponents()
   UpdateActivateIndicatorsKey();
   LOG_INFO(logger) << "InitUnityComponents-Lockscreen " << timer.ElapsedSeconds() << "s";
 
-  if (g_file_test(GetLockStampFile().c_str(), G_FILE_TEST_EXISTS))
-    session_->PromptLockScreen();
+  CheckLockStampAtStartup();
 
   auto on_launcher_size_changed = [this] (nux::Area* area, int w, int h) {
     /* The launcher geometry includes 1px used to draw the right/top margin

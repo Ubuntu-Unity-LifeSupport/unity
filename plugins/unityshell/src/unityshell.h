@@ -249,6 +249,11 @@ private:
   void OnScreenUnlocked();
   void SaveLockStamp(bool);
   std::string GetLockStampFile() const;
+  std::string GetLockStampFile(bool automatic_login) const;
+  void CheckLockStampAtStartup();
+
+  // The logind session the lock stamp names: the user's display session, if its Display is ours (empty: unknown).
+  std::string lock_stamp_session_;
 
   bool DoesPointIntersectUnityGeos(nux::Point const& pt);
 
