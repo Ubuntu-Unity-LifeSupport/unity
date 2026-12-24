@@ -1,3 +1,14 @@
+unity (7.7.1+26.04.20260306-0ubuntu3+unity27) resolute; urgency=medium
+
+  * lockscreen: with another screen locker in use, a pending idle lock
+    is forgotten when the session is unlocked. If the session manager
+    still reports the session idle 5 seconds after such an unlock, it
+    is blanked again and locked after the lock delay. An idle lock that
+    is due is taken only after everything that was already waiting for
+    Unity has been handled (UNITY-20261224-004).
+
+ -- Ubuntu Unity Life Support <mihail.rozshko@gmail.com>  Thu, 24 Dec 2026 14:59:07 +0000
+
 unity (7.7.1+26.04.20260306-0ubuntu3+unity25) resolute; urgency=medium
 
   * unityshell: a session ended while Unity's own lockscreen was up no
