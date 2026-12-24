@@ -718,7 +718,9 @@ void Controller::DropPendingIdleLock(const char* reason)
   bool stage = idle_stage_source_ && idle_stage_ == IdleStage::LOCK;
 
   if (delegated_lock_timeout_ || stage)
+  {
     LOG_DEBUG(logger) << "Idle lock dropped: " << reason;
+  }
 
   delegated_lock_timeout_.reset();
 
@@ -731,7 +733,9 @@ void Controller::DropIdleRearm(const char* reason)
   bool stage = idle_stage_source_ && idle_stage_ == IdleStage::REARM;
 
   if (idle_rearm_timeout_ || stage)
+  {
     LOG_DEBUG(logger) << "Idle re-arm dropped: " << reason;
+  }
 
   idle_rearm_timeout_.reset();
 
