@@ -1024,6 +1024,7 @@ TEST_F(TestLockScreenControllerReplaced, UnlockWithoutAnotherLockerIsNotFollowed
 TEST_F(TestLockScreenControllerReplaced, RearmDoesNothingOnceLegacyModeIsOff)
 {
   controller.idle_rearm_wait_ = 200;
+  EXPECT_CALL(*session_manager, PromptLockScreen()).Times(0);
 
   session_manager->presence_status_changed.emit(true);
   ASSERT_TRUE(controller.blank_window_);
