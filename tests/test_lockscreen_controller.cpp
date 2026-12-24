@@ -50,6 +50,7 @@ namespace
 
 const unsigned ANIMATION_DURATION = 400 * 1000; // in microseconds
 const unsigned BLANK_ANIMATION_DURATION = 10000 * 1000;
+const unsigned LOCK_ANIMATION_DURATION = 400 * 1000;
 const unsigned TICK_DURATION =  10 * 1000;
 
 }
@@ -106,6 +107,8 @@ struct TestLockScreenController : Test
     using Controller::shields_;
     using Controller::blank_window_;
     using Controller::suspend_inhibitor_manager_;
+    using Controller::idle_rearm_wait_;
+    using Controller::idle_stage_late_;
   };
 
   nux::NuxTimerTickSource tick_source;
@@ -314,6 +317,32 @@ struct TestLockScreenControllerOtherLocker : Test
     session_manager->logind_session_ready.changed.emit(true);
   }
 
+  // The main loop does not run for this long; what is due meanwhile waits.
+  void HoldTheLoop(unsigned msec)
+  {
+    g_usleep(msec * 1000);
+  }
+
+  // Runs once, among the sources of the default priority, in the order it was added.
+  void Queue(std::function<void()> const& what)
+  {
+    queued.push_back(glib::Source::UniquePtr(new glib::Idle([what] {
+      what();
+      return false;
+    }, glib::Source::Priority::DEFAULT)));
+  }
+
+  void IdleWithALongLockDelay()
+  {
+    lockscreen_settings.lock_delay = 60;
+    session_manager->presence_status_changed.emit(true);
+    Utils::WaitUntilMSec([this] { return owner->set_active.size() == 1; });
+    ASSERT_EQ(1u, owner->set_active.size());
+    lockscreen_settings.lock_delay = 0;
+  }
+
+  std::vector<glib::Source::UniquePtr> queued;
+
   nux::NuxTimerTickSource tick_source;
   nux::animation::AnimationController animation_controller;
 
@@ -400,6 +429,302 @@ TEST_F(TestLockScreenControllerOtherLocker, OwnerUnblankingCancelsTheLock)
 
   Utils::WaitForTimeoutMSec(1500);
   EXPECT_EQ(0u, owner->locks);
+}
+
+TEST_F(TestLockScreenControllerOtherLocker, UnlockDropsThePendingIdleLock)
+{
+  lockscreen_settings.lock_delay = 1;
+  controller.idle_rearm_wait_ = 60000;
+
+  session_manager->presence_status_changed.emit(true);
+  Utils::WaitUntilMSec([this] { return owner->set_active.size() == 1; });
+  session_manager->unlock_requested.emit();
+
+  Utils::WaitForTimeoutMSec(2500);
+  EXPECT_EQ(0u, owner->locks);
+}
+
+TEST_F(TestLockScreenControllerOtherLocker, UnlockThatWaitsBehindADueIdleLockWins)
+{
+  lockscreen_settings.lock_delay = 1;
+  controller.idle_rearm_wait_ = 60000;
+
+  session_manager->presence_status_changed.emit(true);
+  Utils::WaitUntilMSec([this] { return owner->set_active.size() == 1; });
+
+  Queue([this] { session_manager->unlock_requested.emit(); });
+  HoldTheLoop(2100);
+
+  Utils::WaitForTimeoutMSec(700);
+  EXPECT_EQ(0u, owner->locks);
+}
+
+TEST_F(TestLockScreenControllerOtherLocker, LockedHintClearedDropsThePendingIdleLock)
+{
+  lockscreen_settings.lock_delay = 1;
+  controller.idle_rearm_wait_ = 60000;
+
+  session_manager->presence_status_changed.emit(true);
+  Utils::WaitUntilMSec([this] { return owner->set_active.size() == 1; });
+  session_manager->logind_locked_hint.changed.emit(false);
+
+  Utils::WaitForTimeoutMSec(2500);
+  EXPECT_EQ(0u, owner->locks);
+}
+
+TEST_F(TestLockScreenControllerOtherLocker, SessionLockedWhenTheIdleLockIsDueIsLeftAlone)
+{
+  lockscreen_settings.lock_delay = 1;
+
+  session_manager->presence_status_changed.emit(true);
+  Utils::WaitUntilMSec([this] { return owner->set_active.size() == 1; });
+  locked_hint = true;
+
+  Utils::WaitForTimeoutMSec(2500);
+  EXPECT_EQ(0u, owner->locks);
+}
+
+TEST_F(TestLockScreenControllerOtherLocker, IdleLockThatIsLateStillLocks)
+{
+  lockscreen_settings.lock_delay = 1;
+
+  session_manager->presence_status_changed.emit(true);
+  Utils::WaitUntilMSec([this] { return owner->set_active.size() == 1; });
+  HoldTheLoop(2100);
+
+  Utils::WaitUntilMSec([this] { return owner->locks == 1; }, true, 2000);
+  Utils::WaitForTimeoutMSec(300);
+  EXPECT_EQ(1u, owner->locks);
+}
+
+TEST_F(TestLockScreenControllerOtherLocker, NewIdleBehindADueIdleLockLocksOnce)
+{
+  lockscreen_settings.lock_delay = 1;
+
+  session_manager->presence_status_changed.emit(true);
+  Utils::WaitUntilMSec([this] { return owner->set_active.size() == 1; });
+
+  Queue([this] { session_manager->presence_status_changed.emit(true); });
+  HoldTheLoop(2100);
+
+  Utils::WaitUntilMSec([this] { return owner->locks >= 1; }, true, 3000);
+  Utils::WaitForTimeoutMSec(500);
+  EXPECT_EQ(1u, owner->locks);
+  EXPECT_EQ(2u, owner->set_active.size());
+}
+
+TEST_F(TestLockScreenControllerOtherLocker, ControllerGoneWithAnIdleLockPending)
+{
+  lockscreen_settings.lock_delay = 1;
+
+  {
+    Controller other(dbus_manager, session_manager, key_grabber);
+    session_manager->presence_status_changed.emit(true);
+    Utils::WaitUntilMSec([this] { return owner->set_active.size() == 2; });
+    ASSERT_EQ(2u, owner->set_active.size());
+  }
+
+  Utils::WaitUntilMSec([this] { return owner->locks >= 1; }, true, 3000);
+  Utils::WaitForTimeoutMSec(500);
+  EXPECT_EQ(1u, owner->locks);
+}
+
+TEST_F(TestLockScreenControllerOtherLocker, UnlockThenActivityInsideTheWaitDoesNothing)
+{
+  controller.idle_rearm_wait_ = 300;
+  IdleWithALongLockDelay();
+
+  session_manager->unlock_requested.emit();
+  session_manager->presence_status_changed.emit(false);
+
+  Utils::WaitForTimeoutMSec(1800);
+  EXPECT_EQ(1u, owner->set_active.size());
+  EXPECT_EQ(0u, owner->locks);
+}
+
+TEST_F(TestLockScreenControllerOtherLocker, UnlockAndStillIdleAfterTheWaitBlanksAndLocks)
+{
+  controller.idle_rearm_wait_ = 300;
+  IdleWithALongLockDelay();
+
+  session_manager->unlock_requested.emit();
+  Utils::WaitForTimeoutMSec(150);
+  EXPECT_EQ(1u, owner->set_active.size());
+
+  Utils::WaitUntilMSec([this] { return owner->set_active.size() == 2; }, true, 1500);
+  Utils::WaitUntilMSec([this] { return owner->locks == 1; }, true, 2500);
+  Utils::WaitForTimeoutMSec(300);
+  EXPECT_EQ(2u, owner->set_active.size());
+  EXPECT_EQ(1u, owner->locks);
+}
+
+TEST_F(TestLockScreenControllerOtherLocker, UnlockThenANewIdleInsideTheWaitBlanksOnce)
+{
+  controller.idle_rearm_wait_ = 500;
+  IdleWithALongLockDelay();
+
+  session_manager->unlock_requested.emit();
+  session_manager->presence_status_changed.emit(false);
+  session_manager->presence_status_changed.emit(true);
+
+  Utils::WaitUntilMSec([this] { return owner->locks == 1; }, true, 2500);
+  Utils::WaitForTimeoutMSec(1000);
+  EXPECT_EQ(2u, owner->set_active.size());
+  EXPECT_EQ(1u, owner->locks);
+}
+
+TEST_F(TestLockScreenControllerOtherLocker, WhatWaitedBeforeTheIdleLockWasDueRunsBeforeItLocks)
+{
+  lockscreen_settings.lock_delay = 1;
+  controller.idle_rearm_wait_ = 60000;
+  unsigned ran = 0;
+
+  session_manager->presence_status_changed.emit(true);
+  Utils::WaitUntilMSec([this] { return owner->set_active.size() == 1; });
+
+  Queue([&ran] { ++ran; });
+  Queue([&ran] { ++ran; });
+  Queue([this, &ran] { ++ran; session_manager->unlock_requested.emit(); });
+  HoldTheLoop(2100);
+
+  Utils::WaitForTimeoutMSec(700);
+  EXPECT_EQ(3u, ran);
+  EXPECT_EQ(0u, owner->locks);
+}
+
+TEST_F(TestLockScreenControllerOtherLocker, IdleLockDoesNotWaitForIdlePriorityWork)
+{
+  lockscreen_settings.lock_delay = 1;
+  bool idle_work_done = false;
+  bool idle_work_done_at_lock = true;
+  unsigned prompts = 0;
+
+  ON_CALL(*session_manager, PromptLockScreen()).WillByDefault(Invoke([&] {
+    ++prompts;
+    idle_work_done_at_lock = idle_work_done;
+    session_manager->prompt_lock_requested.emit();
+  }));
+
+  session_manager->presence_status_changed.emit(true);
+  Utils::WaitUntilMSec([this] { return owner->set_active.size() == 1; });
+
+  glib::Idle idle_work([&idle_work_done] { idle_work_done = true; return false; }, glib::Source::Priority::DEFAULT_IDLE);
+  HoldTheLoop(2100);
+
+  Utils::WaitUntilMSec([&prompts] { return prompts == 1; }, true, 2000);
+  EXPECT_EQ(1u, prompts);
+  EXPECT_FALSE(idle_work_done_at_lock);
+}
+
+TEST_F(TestLockScreenControllerOtherLocker, RearmThatIsLateDecidesAfterWhatWaited)
+{
+  controller.idle_rearm_wait_ = 200;
+  IdleWithALongLockDelay();
+
+  session_manager->unlock_requested.emit();
+  Queue([this] { session_manager->presence_status_changed.emit(false); });
+  HoldTheLoop(500);
+
+  Utils::WaitForTimeoutMSec(1800);
+  EXPECT_EQ(1u, owner->set_active.size());
+  EXPECT_EQ(0u, owner->locks);
+}
+
+TEST_F(TestLockScreenControllerOtherLocker, UnlockAndLockedHintClearedTogetherRearmOnce)
+{
+  controller.idle_rearm_wait_ = 300;
+  IdleWithALongLockDelay();
+
+  session_manager->unlock_requested.emit();
+  session_manager->logind_locked_hint.changed.emit(false);
+
+  Utils::WaitUntilMSec([this] { return owner->locks == 1; }, true, 3000);
+  Utils::WaitForTimeoutMSec(1000);
+  EXPECT_EQ(2u, owner->set_active.size());
+  EXPECT_EQ(1u, owner->locks);
+}
+
+TEST_F(TestLockScreenControllerOtherLocker, RearmDroppedWhenTheSessionIsLocked)
+{
+  controller.idle_rearm_wait_ = 300;
+  IdleWithALongLockDelay();
+
+  session_manager->unlock_requested.emit();
+  locked_hint = true;
+  session_manager->logind_locked_hint.changed.emit(true);
+
+  Utils::WaitForTimeoutMSec(1800);
+  EXPECT_EQ(1u, owner->set_active.size());
+  EXPECT_EQ(0u, owner->locks);
+}
+
+TEST_F(TestLockScreenControllerOtherLocker, RearmDroppedWhenTheOwnerGoes)
+{
+  controller.idle_rearm_wait_ = 300;
+  IdleWithALongLockDelay();
+
+  session_manager->unlock_requested.emit();
+  owner->Exit();
+  Utils::WaitUntilMSec([this] { return dbus_manager->name_state() == DBusManager::NameState::OWNER; });
+
+  Utils::WaitForTimeoutMSec(1200);
+  EXPECT_FALSE(controller.blank_window_);
+  EXPECT_TRUE(controller.shields_.empty());
+}
+
+TEST_F(TestLockScreenControllerOtherLocker, StallRightAfterTheIdleLockWasDueDoesNotLockAheadOfAnUnlock)
+{
+  lockscreen_settings.lock_delay = 1;
+  controller.idle_rearm_wait_ = 60000;
+  controller.idle_stage_late_ = 200 * 1000;
+
+  session_manager->presence_status_changed.emit(true);
+  Utils::WaitUntilMSec([this] { return owner->set_active.size() == 1; });
+
+  // Runs in the pass in which the idle lock becomes due, and holds the loop there.
+  Queue([this] {
+    HoldTheLoop(400);
+    Queue([this] { session_manager->unlock_requested.emit(); });
+  });
+  HoldTheLoop(2100);
+
+  Utils::WaitForTimeoutMSec(1500);
+  EXPECT_EQ(0u, owner->locks);
+}
+
+TEST_F(TestLockScreenControllerOtherLocker, IdleLockHeldBackByStallsLocksInTheEnd)
+{
+  lockscreen_settings.lock_delay = 1;
+  controller.idle_stage_late_ = 200 * 1000;
+  unsigned stalls = 0;
+  unsigned stalls_at_lock = 0;
+  unsigned prompts = 0;
+
+  ON_CALL(*session_manager, PromptLockScreen()).WillByDefault(Invoke([&] {
+    ++prompts;
+    stalls_at_lock = stalls;
+    session_manager->prompt_lock_requested.emit();
+  }));
+
+  session_manager->presence_status_changed.emit(true);
+  Utils::WaitUntilMSec([this] { return owner->set_active.size() == 1; });
+
+  std::function<void()> stall = [&] {
+    ++stalls;
+    HoldTheLoop(300);
+    if (stalls < 6)
+      Queue(stall);
+  };
+  Queue(stall);
+  HoldTheLoop(2100);
+
+  Utils::WaitUntilMSec([&prompts] { return prompts == 1; }, true, 5000);
+  EXPECT_EQ(1u, prompts);
+  // Held back three times, then it locks although it is late again.
+  EXPECT_EQ(4u, stalls_at_lock);
+  Utils::WaitUntilMSec([&stalls] { return stalls == 6; }, true, 3000);
+  Utils::WaitForTimeoutMSec(300);
+  EXPECT_EQ(1u, prompts);
 }
 
 TEST_F(TestLockScreenControllerOtherLocker, IdleIsIgnoredWhileTheSessionIsLocked)
@@ -660,6 +985,57 @@ TEST_F(TestLockScreenControllerReplaced, LockedUnityKeepsItsShields)
   Utils::WaitForTimeoutMSec(300);
   EXPECT_EQ(1u, controller.shields_.size());
   EXPECT_EQ(0u, owner->locks);
+}
+
+TEST_F(TestLockScreenControllerReplaced, UnlockOfUnitysOwnLockIsNotFollowedByABlank)
+{
+  controller.idle_rearm_wait_ = 200;
+
+  session_manager->lock_requested.emit();
+  Utils::WaitUntilMSec([this] { return controller.shields_.size() == 1; });
+  tick_source.tick(LOCK_ANIMATION_DURATION);
+  Replace();
+
+  // Longer than Unity waits before it blanks a screen it has just locked.
+  Utils::WaitForTimeoutMSec(3200);
+
+  session_manager->unlock_requested.emit();
+  tick_source.tick(2 * LOCK_ANIMATION_DURATION);
+
+  Utils::WaitForTimeoutMSec(1200);
+  EXPECT_TRUE(owner->set_active.empty());
+  EXPECT_EQ(0u, owner->locks);
+}
+
+TEST_F(TestLockScreenControllerReplaced, UnlockWithoutAnotherLockerIsNotFollowedByABlank)
+{
+  controller.idle_rearm_wait_ = 200;
+
+  session_manager->presence_status_changed.emit(true);
+  ASSERT_TRUE(controller.blank_window_);
+  session_manager->unlock_requested.emit();
+  ASSERT_FALSE(controller.blank_window_);
+
+  Utils::WaitForTimeoutMSec(1200);
+  EXPECT_FALSE(controller.blank_window_);
+  EXPECT_TRUE(controller.shields_.empty());
+}
+
+TEST_F(TestLockScreenControllerReplaced, RearmDoesNothingOnceLegacyModeIsOff)
+{
+  controller.idle_rearm_wait_ = 200;
+
+  session_manager->presence_status_changed.emit(true);
+  ASSERT_TRUE(controller.blank_window_);
+
+  lockscreen_settings.use_legacy = true;
+  session_manager->unlock_requested.emit();
+  ASSERT_FALSE(controller.blank_window_);
+  lockscreen_settings.use_legacy = false;
+
+  Utils::WaitForTimeoutMSec(1200);
+  EXPECT_FALSE(controller.blank_window_);
+  EXPECT_TRUE(controller.shields_.empty());
 }
 
 TEST_F(TestLockScreenControllerReplaced, LockedUnityForwardsNothing)

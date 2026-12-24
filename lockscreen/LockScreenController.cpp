@@ -44,6 +44,9 @@ const unsigned int IDLE_FADE_DURATION = 10000;
 const unsigned int LOCK_FADE_DURATION = 400;
 const unsigned int POST_LOCK_SCREENSAVER_WAIT = 2;
 const unsigned int LOCK_CONFIRM_TIMEOUT = 2000;
+const unsigned int IDLE_REARM_WAIT = 5000;
+const gint64 IDLE_STAGE_LATE = G_USEC_PER_SEC;
+const unsigned int IDLE_STAGE_MAX_LATE_ROUNDS = 3;
 const std::string SYSTEMD_LOCK_TARGET = "unity-screen-locked.target";
 const unsigned int TAKEOVER_GRAB_RETRY = 100;
 const unsigned int LOCK_GUARD_DISARM_TIMEOUT = 200;
@@ -103,6 +106,11 @@ Controller::Controller(DBusManager::Ptr const& dbus_manager,
   , buffer_cleared_(true)
   , presence_idle_(false)
   , owner_was_active_(false)
+  , idle_rearm_wait_(IDLE_REARM_WAIT)
+  , idle_stage_late_(IDLE_STAGE_LATE)
+  , idle_stage_(IdleStage::LOCK)
+  , idle_stage_created_(0)
+  , idle_stage_late_rounds_(0)
   , pending_prompt_lock_(false)
   , pending_screensaver_(false)
   , lock_on_takeover_(false)
@@ -200,7 +208,11 @@ Controller::Controller(DBusManager::Ptr const& dbus_manager,
     else if (!prompt_activation_)
     {
       screensaver_post_lock_timeout_.reset(new glib::TimeoutSeconds(POST_LOCK_SCREENSAVER_WAIT, [this] {
-        OnPresenceStatusChanged(true);
+        if (IsDelegating())
+          DropPendingIdleLock("locked");
+        else
+          ShowBlankWindow();
+
         return false;
       }));
     }
@@ -470,6 +482,8 @@ void Controller::OnNameStateChanged()
 {
   auto state = dbus_manager_->name_state();
 
+  DropIdleRearm("owner changed");
+
   if (state != DBusManager::NameState::OTHER)
   {
     owner_proxy_.reset();
@@ -481,7 +495,7 @@ void Controller::OnNameStateChanged()
       if (glib::Variant(variant).GetBool())
         owner_was_active_ = true;
       else if (owner_was_active_)
-        delegated_lock_timeout_.reset();
+        DropPendingIdleLock("owner inactive");
     });
   }
 
@@ -575,6 +589,11 @@ void Controller::ForwardPendingLock()
 
 void Controller::OnLogindLockedHintChanged(bool locked)
 {
+  if (locked)
+    DropIdleRearm("locked");
+  else
+    OnSessionUnlocked("hint");
+
   if (!locked || !lock_forwarded_)
     return;
 
@@ -655,28 +674,16 @@ void Controller::OnLockRequested(bool prompt)
 void Controller::OnPresenceStatusChanged(bool is_idle)
 {
   presence_idle_ = is_idle;
+  DropIdleRearm("presence");
 
   if (IsDelegating())
   {
-    delegated_lock_timeout_.reset();
+    DropPendingIdleLock("presence");
 
     if (!is_idle || IsLocked() || session_manager_->logind_locked_hint())
       return;
 
-    owner_was_active_ = false;
-    CallScreenSaver("SetActive", g_variant_new("(b)", TRUE));
-
-    if (Settings::Instance().lock_on_blank())
-    {
-      // Locks even if the blank failed: SetActive gives no answer to check.
-      delegated_lock_timeout_.reset(new glib::TimeoutSeconds(Settings::Instance().lock_delay(), [this] {
-        if (presence_idle_)
-          session_manager_->PromptLockScreen();
-
-        return false;
-      }));
-    }
-
+    ArmDelegatedIdleLock();
     return;
   }
 
@@ -688,6 +695,128 @@ void Controller::OnPresenceStatusChanged(bool is_idle)
   {
     HideBlankWindow();
   }
+}
+
+void Controller::ArmDelegatedIdleLock()
+{
+  owner_was_active_ = false;
+  CallScreenSaver("SetActive", g_variant_new("(b)", TRUE));
+
+  if (Settings::Instance().lock_on_blank())
+  {
+    // Locks even if the blank failed: SetActive gives no answer to check.
+    delegated_lock_timeout_.reset(new glib::TimeoutSeconds(Settings::Instance().lock_delay(), [this] {
+      StartIdleStage(IdleStage::LOCK);
+      delegated_lock_timeout_.reset();
+      return false;
+    }));
+  }
+}
+
+void Controller::DropPendingIdleLock(const char* reason)
+{
+  bool stage = idle_stage_source_ && idle_stage_ == IdleStage::LOCK;
+
+  if (delegated_lock_timeout_ || stage)
+    LOG_DEBUG(logger) << "Idle lock dropped: " << reason;
+
+  delegated_lock_timeout_.reset();
+
+  if (stage)
+    idle_stage_source_.reset();
+}
+
+void Controller::DropIdleRearm(const char* reason)
+{
+  bool stage = idle_stage_source_ && idle_stage_ == IdleStage::REARM;
+
+  if (idle_rearm_timeout_ || stage)
+    LOG_DEBUG(logger) << "Idle re-arm dropped: " << reason;
+
+  idle_rearm_timeout_.reset();
+
+  if (stage)
+    idle_stage_source_.reset();
+}
+
+void Controller::OnSessionUnlocked(const char* reason)
+{
+  DropPendingIdleLock(reason);
+
+  if (!IsDelegating() || !presence_idle_ || idle_rearm_timeout_ ||
+      (idle_stage_source_ && idle_stage_ == IdleStage::REARM))
+    return;
+
+  idle_rearm_timeout_.reset(new glib::Timeout(idle_rearm_wait_, [this] {
+    StartIdleStage(IdleStage::REARM);
+    idle_rearm_timeout_.reset();
+    return false;
+  }));
+}
+
+// A timer of the idle lock never decides by itself: what it wants is done by
+// this source, which the loop runs after the sources that were ready before it.
+void Controller::StartIdleStage(IdleStage stage)
+{
+  idle_stage_ = stage;
+  idle_stage_late_rounds_ = 0;
+  QueueIdleStage();
+}
+
+void Controller::QueueIdleStage()
+{
+  idle_stage_created_ = g_get_monotonic_time();
+  idle_stage_source_.reset(new glib::Idle([this] {
+    RunIdleStage();
+    return false;
+  }, glib::Source::Priority::DEFAULT));
+}
+
+void Controller::RunIdleStage()
+{
+  if (g_get_monotonic_time() - idle_stage_created_ > idle_stage_late_)
+  {
+    if (idle_stage_late_rounds_ < IDLE_STAGE_MAX_LATE_ROUNDS)
+    {
+      ++idle_stage_late_rounds_;
+      LOG_DEBUG(logger) << "Idle lock: late, queued again";
+      QueueIdleStage();
+      return;
+    }
+
+    LOG_DEBUG(logger) << "Idle lock: late again, deciding now";
+  }
+
+  auto stage = idle_stage_;
+  idle_stage_source_.reset();
+
+  if (stage == IdleStage::REARM && !IsDelegating())
+  {
+    LOG_DEBUG(logger) << "Idle re-arm dropped: not delegating";
+    return;
+  }
+
+  if (!presence_idle_)
+  {
+    LOG_DEBUG(logger) << "Idle lock dropped: presence";
+    return;
+  }
+
+  if (IsLocked() || session_manager_->logind_locked_hint())
+  {
+    LOG_DEBUG(logger) << "Idle lock dropped: locked at fire";
+    return;
+  }
+
+  if (stage == IdleStage::REARM)
+  {
+    LOG_DEBUG(logger) << "Idle lock: armed again after an unlock";
+    ArmDelegatedIdleLock();
+    return;
+  }
+
+  LOG_DEBUG(logger) << "Idle lock: locks";
+  session_manager_->PromptLockScreen();
 }
 
 void Controller::OnScreenSaverActivationRequest(bool activate)
@@ -777,6 +906,7 @@ void Controller::SimulateActivity()
 
 void Controller::OnUnlockRequested()
 {
+  OnSessionUnlocked("unlock");
   takeover_lock_pending_ = false;
   takeover_grab_timeout_.reset();
   StopLockGuard();

@@ -84,6 +84,14 @@ private:
   void ForwardLockOnOther();
   void ForwardPendingLock();
   void OnLogindLockedHintChanged(bool locked);
+  enum class IdleStage { LOCK, REARM };
+  void ArmDelegatedIdleLock();
+  void DropPendingIdleLock(const char* reason);
+  void DropIdleRearm(const char* reason);
+  void OnSessionUnlocked(const char* reason);
+  void StartIdleStage(IdleStage stage);
+  void QueueIdleStage();
+  void RunIdleStage();
   void StartLockGuard();
   void StopLockGuard();
   void RequestLockGuardHandOver();
@@ -132,6 +140,11 @@ private:
   bool buffer_cleared_;
   bool presence_idle_;
   bool owner_was_active_;
+  unsigned idle_rearm_wait_;
+  gint64 idle_stage_late_;
+  IdleStage idle_stage_;
+  gint64 idle_stage_created_;
+  unsigned idle_stage_late_rounds_;
   bool pending_prompt_lock_;
   bool pending_screensaver_;
   bool lock_on_takeover_;
@@ -158,6 +171,8 @@ private:
   glib::Source::UniquePtr screensaver_activation_timeout_;
   glib::Source::UniquePtr screensaver_post_lock_timeout_;
   glib::Source::UniquePtr delegated_lock_timeout_;
+  glib::Source::UniquePtr idle_rearm_timeout_;
+  glib::Source::UniquePtr idle_stage_source_;
   glib::Source::UniquePtr lock_confirm_timeout_;
 };
 
