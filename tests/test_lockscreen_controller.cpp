@@ -1387,7 +1387,7 @@ TEST_F(TestLockScreenControllerAsks, AQuestionVoidedByAnUnlockIsAskedAgainByTheR
 
 TEST_F(TestLockScreenControllerAsks, NothingIsAskedWhileTheSessionIsNotShown)
 {
-  controller.idle_settle_ = 200;
+  controller.idle_settle_ = 800;
 
   session_manager->is_session_active.changed.emit(false);
   session_manager->presence_status_changed.emit(true);
@@ -1395,10 +1395,12 @@ TEST_F(TestLockScreenControllerAsks, NothingIsAskedWhileTheSessionIsNotShown)
   EXPECT_TRUE(questions.empty());
   EXPECT_TRUE(owner->set_active.empty());
 
+  // A wide margin: this check failed once with 100 ms of a 200 ms settle time
+  // on a busy machine.
   session_manager->is_session_active.changed.emit(true);
-  Settle(100);
+  Settle(200);
   EXPECT_TRUE(questions.empty());
-  WaitForQuestions(1, 1500);
+  WaitForQuestions(1, 2500);
 }
 
 TEST_F(TestLockScreenControllerAsks, AnswerAfterTheSessionWasHiddenIsIgnored)
@@ -1575,6 +1577,32 @@ TEST_F(TestLockScreenControllerAsks, UnlockAndShownAgainWithTheSessionManagerSta
 
   Settle(400);
   EXPECT_EQ(1u, owner->set_active.size());
+}
+
+// The question of the settle end and the question of the re-arm are both on
+// their way when the answers come: still one arming.
+TEST_F(TestLockScreenControllerAsks, TwoQuestionsOnTheirWayAfterAnUnlockArmOnce)
+{
+  controller.idle_settle_ = 200;
+  controller.idle_rearm_wait_ = 500;
+  lockscreen_settings.lock_delay = 60;
+
+  session_manager->presence_status_changed.emit(true);
+  WaitForQuestions(1);
+  questions[0](session::PresenceAnswer::NOT_IDLE);
+
+  session_manager->unlock_requested.emit();
+  session_manager->is_session_active.changed.emit(true);
+
+  WaitForQuestions(2, 1500);
+  WaitForQuestions(3, 2500);
+  questions[1](session::PresenceAnswer::IDLE);
+  questions[2](session::PresenceAnswer::IDLE);
+
+  Utils::WaitUntilMSec([this] { return owner->set_active.size() >= 1; });
+  Settle(400);
+  EXPECT_EQ(1u, owner->set_active.size());
+  EXPECT_EQ(3u, questions.size());
 }
 
 // The answer is handled, and unity arms, before it learns that the session
