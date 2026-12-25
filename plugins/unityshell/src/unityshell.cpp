@@ -2090,6 +2090,16 @@ void UnityScreen::handleEvent(XEvent* event)
         if (!skip_other_plugins)
           skip_other_plugins = dash_controller_->CheckShortcutActivation(XKeysymToString(key_sym));
 
+        if (!skip_other_plugins)
+        {
+          Display* dpy = screen->dpy();
+          char shortcut = impl::ShortcutForKeycode(dash_controller_->GetAllShortcuts(), event->xkey.keycode,
+                                                   [dpy] (char c) { return XKeysymToKeycode(dpy, c); });
+
+          if (shortcut)
+            skip_other_plugins = dash_controller_->CheckShortcutActivation(std::string(1, shortcut).c_str());
+        }
+
         if (skip_other_plugins && launcher_controller_->KeyNavIsActive())
         {
           launcher_controller_->KeyNavTerminate(false);
