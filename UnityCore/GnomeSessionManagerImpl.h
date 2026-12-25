@@ -54,6 +54,7 @@ struct GnomeManager::Impl
   void ConfirmReboot();
   void ConfirmShutdown();
   void CancelAction();
+  void QueryPresenceIdle(Manager::PresenceAnswerCallback const&);
   void ClosedDialog();
   bool HasInhibitors();
   bool IsSessionManager(std::string const& sender);
@@ -96,6 +97,7 @@ struct GnomeManager::Impl
   glib::DBusObject::Ptr shell_object_;
   glib::DBusProxy::Ptr login_proxy_;
   glib::DBusProxy::Ptr presence_proxy_;
+  glib::DBusProxy::Ptr presence_properties_proxy_;
   glib::DBusProxy::Ptr dm_proxy_;
   glib::DBusProxy::Ptr dm_seat_proxy_;
 

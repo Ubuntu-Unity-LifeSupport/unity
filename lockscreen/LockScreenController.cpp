@@ -47,6 +47,11 @@ const unsigned int LOCK_CONFIRM_TIMEOUT = 2000;
 const unsigned int IDLE_REARM_WAIT = 5000;
 const gint64 IDLE_STAGE_LATE = G_USEC_PER_SEC;
 const unsigned int IDLE_STAGE_MAX_LATE_ROUNDS = 3;
+// After the session is shown again or unlocked the session manager needs time
+// to notice it: its "no longer idle" came up to 1.9 s later in the measurements.
+const unsigned int IDLE_SETTLE = 3000;
+const gint64 IDLE_ANSWER_LATE = G_USEC_PER_SEC;
+const unsigned int IDLE_ANSWER_MAX_LATE_ROUNDS = 3;
 const std::string SYSTEMD_LOCK_TARGET = "unity-screen-locked.target";
 const unsigned int TAKEOVER_GRAB_RETRY = 100;
 const unsigned int LOCK_GUARD_DISARM_TIMEOUT = 200;
@@ -111,6 +116,12 @@ Controller::Controller(DBusManager::Ptr const& dbus_manager,
   , idle_stage_(IdleStage::LOCK)
   , idle_stage_created_(0)
   , idle_stage_late_rounds_(0)
+  , idle_settle_(IDLE_SETTLE)
+  , idle_answer_late_(IDLE_ANSWER_LATE)
+  , idle_settle_until_(0)
+  , idle_generation_(0)
+  , session_active_(true)
+  , idle_alive_(std::make_shared<bool>(true))
   , pending_prompt_lock_(false)
   , pending_screensaver_(false)
   , lock_on_takeover_(false)
@@ -172,6 +183,7 @@ Controller::Controller(DBusManager::Ptr const& dbus_manager,
   });
   session_manager_->presence_status_changed.connect(sigc::mem_fun(this, &Controller::OnPresenceStatusChanged));
   session_manager_->is_session_active.changed.connect(sigc::hide(sigc::mem_fun(this, &Controller::SyncInhibitor)));
+  session_manager_->is_session_active.changed.connect(sigc::mem_fun(this, &Controller::OnSessionActiveChanged));
 
   fade_animator_.updated.connect([this](double value) {
     std::for_each(shields_.begin(), shields_.end(), [value](nux::ObjectPtr<Shield> const& shield) {
@@ -483,6 +495,7 @@ void Controller::OnNameStateChanged()
   auto state = dbus_manager_->name_state();
 
   DropIdleRearm("owner changed");
+  IdleKnowledgeChanged(false);
 
   if (state != DBusManager::NameState::OTHER)
   {
@@ -495,7 +508,10 @@ void Controller::OnNameStateChanged()
       if (glib::Variant(variant).GetBool())
         owner_was_active_ = true;
       else if (owner_was_active_)
+      {
         DropPendingIdleLock("owner inactive");
+        IdleKnowledgeChanged(false);
+      }
     });
   }
 
@@ -590,9 +606,14 @@ void Controller::ForwardPendingLock()
 void Controller::OnLogindLockedHintChanged(bool locked)
 {
   if (locked)
+  {
     DropIdleRearm("locked");
+    IdleKnowledgeChanged(false);
+  }
   else
+  {
     OnSessionUnlocked("hint");
+  }
 
   if (!locked || !lock_forwarded_)
     return;
@@ -679,11 +700,20 @@ void Controller::OnPresenceStatusChanged(bool is_idle)
   if (IsDelegating())
   {
     DropPendingIdleLock("presence");
+    IdleKnowledgeChanged(false);
 
     if (!is_idle || IsLocked() || session_manager_->logind_locked_hint())
       return;
 
-    ArmDelegatedIdleLock();
+    if (!AsksBeforeIdleLock())
+    {
+      ArmDelegatedIdleLock();
+      return;
+    }
+
+    // The message can be old: unity's loop stands while the session is not
+    // shown. It is acted on only on the session manager's present word.
+    ScheduleIdleQuestion();
     return;
   }
 
@@ -695,6 +725,132 @@ void Controller::OnPresenceStatusChanged(bool is_idle)
   {
     HideBlankWindow();
   }
+}
+
+bool Controller::AsksBeforeIdleLock() const
+{
+  return !Settings::Instance().use_legacy() && dbus_manager_->name_state() == DBusManager::NameState::OTHER;
+}
+
+// What unity knew about the session's idleness is void: an answer on its way
+// is for the past. With schedule_question a new question takes its place, so
+// that a session that is really idle still gets its lock.
+void Controller::IdleKnowledgeChanged(bool schedule_question)
+{
+  ++idle_generation_;
+  idle_question_timeout_.reset();
+
+  if (!schedule_question || !presence_idle_ || !AsksBeforeIdleLock())
+    return;
+
+  if (delegated_lock_timeout_ || (idle_stage_source_ && idle_stage_ == IdleStage::LOCK))
+    return;
+
+  if (IsLocked() || session_manager_->logind_locked_hint())
+    return;
+
+  ScheduleIdleQuestion();
+}
+
+void Controller::ScheduleIdleQuestion()
+{
+  idle_question_timeout_.reset();
+
+  if (!session_active_)
+  {
+    LOG_DEBUG(logger) << "Idle lock: not asked, the session is not shown";
+    return;
+  }
+
+  gint64 now = g_get_monotonic_time();
+
+  if (now >= idle_settle_until_)
+  {
+    AskIdleQuestion(IdleStage::LOCK, 0);
+    return;
+  }
+
+  unsigned wait = (idle_settle_until_ - now + 999) / 1000;
+  LOG_DEBUG(logger) << "Idle lock: settling, asked in " << wait << " ms";
+
+  idle_question_timeout_.reset(new glib::Timeout(wait, [this] {
+    AskIdleQuestion(IdleStage::LOCK, 0);
+    idle_question_timeout_.reset();
+    return false;
+  }));
+}
+
+void Controller::AskIdleQuestion(IdleStage purpose, unsigned late_rounds)
+{
+  std::weak_ptr<bool> alive = idle_alive_;
+  unsigned generation = idle_generation_;
+  gint64 asked = g_get_monotonic_time();
+
+  LOG_DEBUG(logger) << "Idle lock: asked";
+
+  session_manager_->QueryPresenceIdle([this, alive, generation, asked, purpose, late_rounds] (session::PresenceAnswer answer) {
+    if (alive.expired())
+      return;
+
+    OnIdleAnswer(generation, asked, purpose, late_rounds, answer);
+  });
+}
+
+void Controller::OnIdleAnswer(unsigned generation, gint64 asked, IdleStage purpose, unsigned late_rounds,
+                              session::PresenceAnswer answer)
+{
+  if (generation != idle_generation_)
+  {
+    LOG_DEBUG(logger) << "Idle lock: stale answer ignored";
+    return;
+  }
+
+  if (answer == session::PresenceAnswer::NOT_IDLE)
+  {
+    LOG_DEBUG(logger) << "Idle lock: not idle any more, not armed";
+    return;
+  }
+
+  if (answer == session::PresenceAnswer::NO_ANSWER)
+  {
+    // Fails closed: an idle lock on doubtful information is the safe side.
+    LOG_DEBUG(logger) << "Idle lock: no answer, armed";
+  }
+  else if (g_get_monotonic_time() - asked > idle_answer_late_)
+  {
+    // The loop was held up: the answer may be as old as a message.
+    if (late_rounds < IDLE_ANSWER_MAX_LATE_ROUNDS)
+    {
+      LOG_DEBUG(logger) << "Idle lock: late answer, asked again";
+      AskIdleQuestion(purpose, late_rounds + 1);
+      return;
+    }
+
+    LOG_DEBUG(logger) << "Idle lock: late answers, armed";
+  }
+
+  if (!IsDelegating() || !presence_idle_ || IsLocked() || session_manager_->logind_locked_hint())
+  {
+    LOG_DEBUG(logger) << "Idle lock: not armed, the state changed";
+    return;
+  }
+
+  if (purpose == IdleStage::REARM)
+  {
+    LOG_DEBUG(logger) << "Idle lock: armed again after an unlock";
+  }
+
+  ArmDelegatedIdleLock();
+}
+
+void Controller::OnSessionActiveChanged(bool active)
+{
+  session_active_ = active;
+
+  if (active)
+    idle_settle_until_ = g_get_monotonic_time() + gint64(idle_settle_) * 1000;
+
+  IdleKnowledgeChanged(active);
 }
 
 void Controller::ArmDelegatedIdleLock()
@@ -746,6 +902,10 @@ void Controller::DropIdleRearm(const char* reason)
 void Controller::OnSessionUnlocked(const char* reason)
 {
   DropPendingIdleLock(reason);
+
+  // The re-arm below is the question that stays scheduled after an unlock.
+  idle_settle_until_ = g_get_monotonic_time() + gint64(idle_settle_) * 1000;
+  IdleKnowledgeChanged(false);
 
   if (!IsDelegating() || !presence_idle_ || idle_rearm_timeout_ ||
       (idle_stage_source_ && idle_stage_ == IdleStage::REARM))
@@ -814,6 +974,12 @@ void Controller::RunIdleStage()
 
   if (stage == IdleStage::REARM)
   {
+    if (AsksBeforeIdleLock())
+    {
+      AskIdleQuestion(IdleStage::REARM, 0);
+      return;
+    }
+
     LOG_DEBUG(logger) << "Idle lock: armed again after an unlock";
     ArmDelegatedIdleLock();
     return;

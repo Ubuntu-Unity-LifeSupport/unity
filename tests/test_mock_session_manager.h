@@ -53,6 +53,15 @@ struct MockManager : Manager
   MOCK_CONST_METHOD0(CanSuspend, bool());
   MOCK_CONST_METHOD0(CanHibernate, bool());
   MOCK_CONST_METHOD0(HasInhibitors, bool());
+  MOCK_METHOD1(QueryPresenceIdle, void(PresenceAnswerCallback const&));
+
+  // The session manager agrees with its own message unless a test says otherwise.
+  MockManager()
+  {
+    ON_CALL(*this, QueryPresenceIdle(testing::_)).WillByDefault(testing::Invoke([] (PresenceAnswerCallback const& cb) {
+      cb(PresenceAnswer::IDLE);
+    }));
+  }
 };
 
 } // session

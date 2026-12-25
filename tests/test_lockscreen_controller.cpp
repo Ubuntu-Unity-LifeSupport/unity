@@ -109,6 +109,8 @@ struct TestLockScreenController : Test
     using Controller::suspend_inhibitor_manager_;
     using Controller::idle_rearm_wait_;
     using Controller::idle_stage_late_;
+    using Controller::idle_settle_;
+    using Controller::idle_answer_late_;
   };
 
   nux::NuxTimerTickSource tick_source;
@@ -558,9 +560,11 @@ TEST_F(TestLockScreenControllerOtherLocker, UnlockAndStillIdleAfterTheWaitBlanks
   EXPECT_EQ(1u, owner->locks);
 }
 
+// A new idle inside the settle time after the unlock is acted on at its end.
 TEST_F(TestLockScreenControllerOtherLocker, UnlockThenANewIdleInsideTheWaitBlanksOnce)
 {
   controller.idle_rearm_wait_ = 500;
+  controller.idle_settle_ = 300;
   IdleWithALongLockDelay();
 
   session_manager->unlock_requested.emit();
@@ -1136,6 +1140,343 @@ TEST_F(TestLockScreenControllerReplaced, OwnHintIsNotForwarded)
 
   Utils::WaitForTimeoutMSec(300);
   EXPECT_EQ(0u, owner->locks);
+}
+
+// The session manager is asked before an idle message is acted on, and the
+// test decides when and what it answers.
+struct TestLockScreenControllerAsks : TestLockScreenControllerOtherLocker
+{
+  TestLockScreenControllerAsks()
+  {
+    lockscreen_settings.lock_delay = 0;
+    ON_CALL(*session_manager, QueryPresenceIdle(_)).WillByDefault(Invoke([this] (session::Manager::PresenceAnswerCallback const& cb) {
+      questions.push_back(cb);
+    }));
+  }
+
+  void WaitForQuestions(unsigned count, unsigned msec = 1000)
+  {
+    Utils::WaitUntilMSec([this, count] { return questions.size() >= count; }, true, msec);
+    ASSERT_EQ(count, questions.size());
+  }
+
+  void Settle(unsigned msec = 300)
+  {
+    Utils::WaitForTimeoutMSec(msec);
+  }
+
+  std::vector<session::Manager::PresenceAnswerCallback> questions;
+};
+
+TEST_F(TestLockScreenControllerAsks, IdleBlanksOnlyOnTheAnswerIdle)
+{
+  session_manager->presence_status_changed.emit(true);
+  WaitForQuestions(1);
+  Settle();
+  EXPECT_TRUE(owner->set_active.empty());
+  EXPECT_EQ(0u, owner->locks);
+
+  questions[0](session::PresenceAnswer::IDLE);
+  Utils::WaitUntilMSec([this] { return owner->locks == 1; }, true, 1500);
+  ASSERT_EQ(1u, owner->set_active.size());
+  EXPECT_TRUE(owner->set_active[0]);
+  EXPECT_EQ(1u, owner->locks);
+  EXPECT_EQ(1u, questions.size());
+}
+
+TEST_F(TestLockScreenControllerAsks, AnswerNotIdleBlanksNothing)
+{
+  session_manager->presence_status_changed.emit(true);
+  WaitForQuestions(1);
+
+  questions[0](session::PresenceAnswer::NOT_IDLE);
+  Settle(600);
+  EXPECT_TRUE(owner->set_active.empty());
+  EXPECT_EQ(0u, owner->locks);
+  EXPECT_EQ(1u, questions.size());
+}
+
+TEST_F(TestLockScreenControllerAsks, NoAnswerArmsAsBefore)
+{
+  session_manager->presence_status_changed.emit(true);
+  WaitForQuestions(1);
+
+  questions[0](session::PresenceAnswer::NO_ANSWER);
+  Utils::WaitUntilMSec([this] { return owner->locks == 1; }, true, 1500);
+  EXPECT_EQ(1u, owner->set_active.size());
+  EXPECT_EQ(1u, owner->locks);
+}
+
+TEST_F(TestLockScreenControllerAsks, AnswerAfterNoLongerIdleIsIgnored)
+{
+  session_manager->presence_status_changed.emit(true);
+  WaitForQuestions(1);
+  session_manager->presence_status_changed.emit(false);
+
+  questions[0](session::PresenceAnswer::IDLE);
+  Settle(600);
+  EXPECT_TRUE(owner->set_active.empty());
+  EXPECT_EQ(0u, owner->locks);
+  EXPECT_EQ(1u, questions.size());
+}
+
+TEST_F(TestLockScreenControllerAsks, AnswerAfterALockIsIgnored)
+{
+  session_manager->presence_status_changed.emit(true);
+  WaitForQuestions(1);
+  locked_hint = true;
+  session_manager->logind_locked_hint.changed.emit(true);
+
+  questions[0](session::PresenceAnswer::IDLE);
+  Settle(600);
+  EXPECT_TRUE(owner->set_active.empty());
+  EXPECT_EQ(0u, owner->locks);
+}
+
+TEST_F(TestLockScreenControllerAsks, IdleInsideTheSettleTimeAfterAnUnlockWaitsForItsEnd)
+{
+  controller.idle_settle_ = 500;
+  controller.idle_rearm_wait_ = 60000;
+
+  session_manager->unlock_requested.emit();
+  session_manager->presence_status_changed.emit(true);
+
+  Settle(250);
+  EXPECT_TRUE(questions.empty());
+  EXPECT_TRUE(owner->set_active.empty());
+
+  WaitForQuestions(1, 1500);
+  EXPECT_TRUE(owner->set_active.empty());
+
+  questions[0](session::PresenceAnswer::NOT_IDLE);
+  Settle(400);
+  EXPECT_TRUE(owner->set_active.empty());
+  EXPECT_EQ(0u, owner->locks);
+}
+
+TEST_F(TestLockScreenControllerAsks, IdleInsideTheSettleTimeAfterAnUnlockLocksWhenStillIdleAtItsEnd)
+{
+  controller.idle_settle_ = 300;
+  controller.idle_rearm_wait_ = 60000;
+
+  session_manager->unlock_requested.emit();
+  session_manager->presence_status_changed.emit(true);
+  WaitForQuestions(1, 1500);
+
+  questions[0](session::PresenceAnswer::IDLE);
+  Utils::WaitUntilMSec([this] { return owner->locks == 1; }, true, 1500);
+  EXPECT_EQ(1u, owner->set_active.size());
+  EXPECT_EQ(1u, owner->locks);
+}
+
+TEST_F(TestLockScreenControllerAsks, IdleInsideTheSettleTimeAfterTheSessionIsShownWaitsForItsEnd)
+{
+  controller.idle_settle_ = 500;
+
+  session_manager->is_session_active.changed.emit(true);
+  session_manager->presence_status_changed.emit(true);
+
+  Settle(250);
+  EXPECT_TRUE(questions.empty());
+  EXPECT_TRUE(owner->set_active.empty());
+
+  WaitForQuestions(1, 1500);
+  questions[0](session::PresenceAnswer::NOT_IDLE);
+  Settle(400);
+  EXPECT_TRUE(owner->set_active.empty());
+}
+
+TEST_F(TestLockScreenControllerAsks, TheSettleTimeIsCountedFromTheLastReturn)
+{
+  controller.idle_settle_ = 500;
+
+  session_manager->is_session_active.changed.emit(true);
+  session_manager->presence_status_changed.emit(true);
+  Settle(300);
+  session_manager->is_session_active.changed.emit(false);
+  session_manager->is_session_active.changed.emit(true);
+
+  Settle(350);
+  EXPECT_TRUE(questions.empty());
+  WaitForQuestions(1, 1500);
+}
+
+// The order the first design lost: the old idle is handled and asked about,
+// then the session is seen shown again; the answer is void, and a user who is
+// really away must still get the lock.
+TEST_F(TestLockScreenControllerAsks, AQuestionVoidedByTheReturnIsAskedAgainAtTheSettleEnd)
+{
+  controller.idle_settle_ = 300;
+
+  session_manager->presence_status_changed.emit(true);
+  WaitForQuestions(1);
+  session_manager->is_session_active.changed.emit(true);
+
+  questions[0](session::PresenceAnswer::IDLE);
+  Settle(150);
+  EXPECT_TRUE(owner->set_active.empty());
+
+  WaitForQuestions(2, 1500);
+  questions[1](session::PresenceAnswer::IDLE);
+  Utils::WaitUntilMSec([this] { return owner->locks == 1; }, true, 1500);
+  EXPECT_EQ(1u, owner->set_active.size());
+  EXPECT_EQ(1u, owner->locks);
+}
+
+TEST_F(TestLockScreenControllerAsks, AQuestionVoidedByAnUnlockIsAskedAgainByTheRearm)
+{
+  controller.idle_settle_ = 100;
+  controller.idle_rearm_wait_ = 300;
+
+  session_manager->presence_status_changed.emit(true);
+  WaitForQuestions(1);
+  session_manager->unlock_requested.emit();
+
+  questions[0](session::PresenceAnswer::IDLE);
+  Settle(150);
+  EXPECT_TRUE(owner->set_active.empty());
+
+  WaitForQuestions(2, 2000);
+  questions[1](session::PresenceAnswer::IDLE);
+  Utils::WaitUntilMSec([this] { return owner->locks == 1; }, true, 1500);
+  EXPECT_EQ(1u, owner->set_active.size());
+  EXPECT_EQ(1u, owner->locks);
+}
+
+TEST_F(TestLockScreenControllerAsks, NothingIsAskedWhileTheSessionIsNotShown)
+{
+  controller.idle_settle_ = 200;
+
+  session_manager->is_session_active.changed.emit(false);
+  session_manager->presence_status_changed.emit(true);
+  Settle(500);
+  EXPECT_TRUE(questions.empty());
+  EXPECT_TRUE(owner->set_active.empty());
+
+  session_manager->is_session_active.changed.emit(true);
+  Settle(100);
+  EXPECT_TRUE(questions.empty());
+  WaitForQuestions(1, 1500);
+}
+
+TEST_F(TestLockScreenControllerAsks, AnswerAfterTheSessionWasHiddenIsIgnored)
+{
+  session_manager->presence_status_changed.emit(true);
+  WaitForQuestions(1);
+  session_manager->is_session_active.changed.emit(false);
+
+  questions[0](session::PresenceAnswer::IDLE);
+  Settle(600);
+  EXPECT_TRUE(owner->set_active.empty());
+  EXPECT_EQ(0u, owner->locks);
+  EXPECT_EQ(1u, questions.size());
+}
+
+TEST_F(TestLockScreenControllerAsks, ALateIdleAnswerIsAskedAgain)
+{
+  controller.idle_answer_late_ = 100 * 1000;
+
+  session_manager->presence_status_changed.emit(true);
+  WaitForQuestions(1);
+  HoldTheLoop(250);
+
+  questions[0](session::PresenceAnswer::IDLE);
+  WaitForQuestions(2);
+  EXPECT_TRUE(owner->set_active.empty());
+
+  questions[1](session::PresenceAnswer::IDLE);
+  Utils::WaitUntilMSec([this] { return owner->locks == 1; }, true, 1500);
+  EXPECT_EQ(1u, owner->set_active.size());
+  EXPECT_EQ(2u, questions.size());
+}
+
+TEST_F(TestLockScreenControllerAsks, ALateNotIdleAnswerIsFinal)
+{
+  controller.idle_answer_late_ = 100 * 1000;
+
+  session_manager->presence_status_changed.emit(true);
+  WaitForQuestions(1);
+  HoldTheLoop(250);
+
+  questions[0](session::PresenceAnswer::NOT_IDLE);
+  Settle(500);
+  EXPECT_EQ(1u, questions.size());
+  EXPECT_TRUE(owner->set_active.empty());
+  EXPECT_EQ(0u, owner->locks);
+}
+
+TEST_F(TestLockScreenControllerAsks, LateIdleAnswersArmAfterThreeMoreRounds)
+{
+  controller.idle_answer_late_ = 50 * 1000;
+
+  session_manager->presence_status_changed.emit(true);
+
+  for (unsigned round = 0; round < 3; ++round)
+  {
+    WaitForQuestions(round + 1);
+    HoldTheLoop(120);
+    questions[round](session::PresenceAnswer::IDLE);
+    EXPECT_TRUE(owner->set_active.empty());
+  }
+
+  WaitForQuestions(4);
+  HoldTheLoop(120);
+  questions[3](session::PresenceAnswer::IDLE);
+  Utils::WaitUntilMSec([this] { return owner->locks == 1; }, true, 1500);
+  EXPECT_EQ(1u, owner->set_active.size());
+  EXPECT_EQ(4u, questions.size());
+}
+
+TEST_F(TestLockScreenControllerAsks, TheRearmAfterAnUnlockAsksAndNotIdleBlanksNothing)
+{
+  controller.idle_settle_ = 100;
+  controller.idle_rearm_wait_ = 300;
+
+  session_manager->presence_status_changed.emit(true);
+  WaitForQuestions(1);
+  questions[0](session::PresenceAnswer::IDLE);
+  Utils::WaitUntilMSec([this] { return owner->set_active.size() == 1; });
+  lockscreen_settings.lock_delay = 60;
+
+  session_manager->unlock_requested.emit();
+  WaitForQuestions(2, 2000);
+  questions[1](session::PresenceAnswer::NOT_IDLE);
+  Settle(500);
+  EXPECT_EQ(1u, owner->set_active.size());
+}
+
+TEST_F(TestLockScreenControllerAsks, AnArmedLockIsNotAskedAboutAgainWhenTheSessionIsShown)
+{
+  controller.idle_settle_ = 200;
+  lockscreen_settings.lock_delay = 60;
+
+  session_manager->presence_status_changed.emit(true);
+  WaitForQuestions(1);
+  questions[0](session::PresenceAnswer::IDLE);
+  Utils::WaitUntilMSec([this] { return owner->set_active.size() == 1; });
+
+  session_manager->is_session_active.changed.emit(false);
+  session_manager->is_session_active.changed.emit(true);
+  Settle(700);
+  EXPECT_EQ(1u, questions.size());
+  EXPECT_EQ(1u, owner->set_active.size());
+}
+
+TEST_F(TestLockScreenControllerAsks, LegacyModeDoesNotAsk)
+{
+  EXPECT_CALL(*session_manager, QueryPresenceIdle(_)).Times(0);
+  lockscreen_settings.use_legacy = true;
+
+  session_manager->presence_status_changed.emit(true);
+  Settle(500);
+}
+
+TEST_F(TestLockScreenController, UnitysOwnLockScreenDoesNotAsk)
+{
+  EXPECT_CALL(*session_manager, QueryPresenceIdle(_)).Times(0);
+
+  session_manager->presence_status_changed.emit(true);
+  Utils::WaitForTimeoutMSec(300);
 }
 
 } // lockscreen

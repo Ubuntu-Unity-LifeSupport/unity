@@ -54,6 +54,7 @@ public:
   void SwitchToGreeter() { std::cout << "SwitchToGreeter" << std::endl; }
 
   void CancelAction() { std::cout << "CancelAction" << std::endl; }
+  void QueryPresenceIdle(PresenceAnswerCallback const& cb) { if (cb) cb(session::PresenceAnswer::NO_ANSWER); }
 
   bool CanLock() const {return true;}
   bool CanShutdown() const {return true;}

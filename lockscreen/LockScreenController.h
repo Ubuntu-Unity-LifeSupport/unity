@@ -89,6 +89,12 @@ private:
   void DropPendingIdleLock(const char* reason);
   void DropIdleRearm(const char* reason);
   void OnSessionUnlocked(const char* reason);
+  bool AsksBeforeIdleLock() const;
+  void IdleKnowledgeChanged(bool schedule_question);
+  void ScheduleIdleQuestion();
+  void AskIdleQuestion(IdleStage purpose, unsigned late_rounds);
+  void OnIdleAnswer(unsigned generation, gint64 asked, IdleStage purpose, unsigned late_rounds, session::PresenceAnswer answer);
+  void OnSessionActiveChanged(bool active);
   void StartIdleStage(IdleStage stage);
   void QueueIdleStage();
   void RunIdleStage();
@@ -145,6 +151,12 @@ private:
   IdleStage idle_stage_;
   gint64 idle_stage_created_;
   unsigned idle_stage_late_rounds_;
+  unsigned idle_settle_;
+  gint64 idle_answer_late_;
+  gint64 idle_settle_until_;
+  unsigned idle_generation_;
+  bool session_active_;
+  std::shared_ptr<bool> idle_alive_;
   bool pending_prompt_lock_;
   bool pending_screensaver_;
   bool lock_on_takeover_;
@@ -173,6 +185,7 @@ private:
   glib::Source::UniquePtr delegated_lock_timeout_;
   glib::Source::UniquePtr idle_rearm_timeout_;
   glib::Source::UniquePtr idle_stage_source_;
+  glib::Source::UniquePtr idle_question_timeout_;
   glib::Source::UniquePtr lock_confirm_timeout_;
 };
 

@@ -57,6 +57,7 @@ public:
   bool HasInhibitors() const;
 
   void CancelAction();
+  void QueryPresenceIdle(PresenceAnswerCallback const&);
 
   struct Impl;
 protected:

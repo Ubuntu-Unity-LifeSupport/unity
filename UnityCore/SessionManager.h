@@ -21,6 +21,7 @@
 #define UNITY_SESSION_MANAGER_H
 
 #include <sigc++/sigc++.h>
+#include <functional>
 #include <memory>
 
 #include <NuxCore/Property.h>
@@ -30,10 +31,19 @@ namespace unity
 namespace session
 {
 
+// What the session manager says about the session's idleness when asked now.
+enum class PresenceAnswer
+{
+  IDLE,
+  NOT_IDLE,
+  NO_ANSWER
+};
+
 class Manager
 {
 public:
   typedef std::shared_ptr<Manager> Ptr;
+  typedef std::function<void(PresenceAnswer)> PresenceAnswerCallback;
 
   Manager() = default;
   virtual ~Manager() = default;
@@ -74,6 +84,10 @@ public:
   virtual bool HasInhibitors() const = 0;
 
   virtual void CancelAction() = 0;
+
+  // Asks the session manager for its present status; a StatusChanged message
+  // can be old by the time it is handled. Always answers, once.
+  virtual void QueryPresenceIdle(PresenceAnswerCallback const&) = 0;
 
   // not copyable class
   Manager(const Manager&) = delete;

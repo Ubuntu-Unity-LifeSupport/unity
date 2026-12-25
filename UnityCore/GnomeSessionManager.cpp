@@ -73,6 +73,7 @@ const std::string DBUS_NAME = "com.canonical.Unity.Test.GnomeManager";
 namespace
 {
 const std::string SESSION_OPTIONS = "com.canonical.indicator.session";
+const int PRESENCE_QUERY_TIMEOUT = 1000;
 const std::string SUPPRESS_DIALOGS_KEY = "suppress-logout-restart-shutdown";
 
 const std::string GNOME_LOCKDOWN_OPTIONS = "org.gnome.desktop.lockdown";
@@ -175,6 +176,13 @@ GnomeManager::Impl::Impl(GnomeManager* manager, bool test_mode)
       auto status = PresenceStatus(glib::Variant(variant).GetUInt32());
       manager_->presence_status_changed.emit(status == PresenceStatus::IDLE);
     });
+
+    presence_properties_proxy_ = std::make_shared<glib::DBusProxy>(test_mode_ ? testing::DBUS_NAME : "org.gnome.SessionManager",
+                                                                   "/org/gnome/SessionManager/Presence",
+                                                                   "org.freedesktop.DBus.Properties",
+                                                                   G_BUS_TYPE_SESSION,
+                                                                   static_cast<GDBusProxyFlags>(G_DBUS_PROXY_FLAGS_DO_NOT_LOAD_PROPERTIES |
+                                                                                                G_DBUS_PROXY_FLAGS_DO_NOT_CONNECT_SIGNALS));
   }
 
   {
@@ -530,6 +538,43 @@ void GnomeManager::Impl::ConfirmShutdown()
 {
   pending_action_ = shell::Action::NONE;
   shell_object_->EmitSignal("ConfirmedShutdown");
+}
+
+void GnomeManager::Impl::QueryPresenceIdle(Manager::PresenceAnswerCallback const& callback)
+{
+  if (!callback)
+    return;
+
+  if (!presence_properties_proxy_)
+  {
+    callback(PresenceAnswer::NO_ANSWER);
+    return;
+  }
+
+  // The property is read from the session manager itself, with the call's own
+  // timeout: the proxy keeps no copy of it.
+  presence_properties_proxy_->CallBegin("Get", g_variant_new("(ss)", "org.gnome.SessionManager.Presence", "status"),
+                                        [callback] (GVariant* reply, glib::Error const& err) {
+    const unsigned PRESENCE_STATUS_IDLE = 3;
+
+    if (err || !reply || !g_variant_is_of_type(reply, G_VARIANT_TYPE("(v)")))
+    {
+      callback(PresenceAnswer::NO_ANSWER);
+      return;
+    }
+
+    GVariant* raw_status = nullptr;
+    g_variant_get(reply, "(v)", &raw_status);
+    glib::Variant status(raw_status, glib::StealRef());
+
+    if (!status || !g_variant_is_of_type(status, G_VARIANT_TYPE_UINT32))
+    {
+      callback(PresenceAnswer::NO_ANSWER);
+      return;
+    }
+
+    callback(status.GetUInt32() == PRESENCE_STATUS_IDLE ? PresenceAnswer::IDLE : PresenceAnswer::NOT_IDLE);
+  }, nullptr, G_DBUS_CALL_FLAGS_NONE, PRESENCE_QUERY_TIMEOUT);
 }
 
 void GnomeManager::Impl::CancelAction()
@@ -1017,6 +1062,11 @@ bool GnomeManager::CanHibernate() const
 bool GnomeManager::HasInhibitors() const
 {
   return impl_->HasInhibitors();
+}
+
+void GnomeManager::QueryPresenceIdle(PresenceAnswerCallback const& callback)
+{
+  impl_->QueryPresenceIdle(callback);
 }
 
 void GnomeManager::CancelAction()
