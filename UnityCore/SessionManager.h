@@ -86,7 +86,8 @@ public:
   virtual void CancelAction() = 0;
 
   // Asks the session manager for its present status; a StatusChanged message
-  // can be old by the time it is handled. Always answers, once.
+  // can be old by the time it is handled. Answers once, with NO_ANSWER on any
+  // error or timeout; not at all once the manager is gone.
   virtual void QueryPresenceIdle(PresenceAnswerCallback const&) = 0;
 
   // not copyable class

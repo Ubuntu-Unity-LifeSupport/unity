@@ -1836,8 +1836,9 @@ TEST_F(TestGnomeSessionManager, QueryPresenceIdleIsNoAnswerOnAnError)
   EXPECT_EQ(session::PresenceAnswer::IDLE, AskPresence(manager));
 }
 
-// A loop that stood for less than the call's timeout (one slow paint of the
-// shell) still gets the reply that waited in the socket.
+// The asker's loop stands for less than the call's timeout (one slow paint of
+// the shell) and then gets the true answer. (The test's Presence object lives
+// in the same loop, so its reply is made after the hold, not during it.)
 TEST_F(TestGnomeSessionManager, QueryPresenceIdleAnswersAfterTheLoopWasHeldForLessThanTheTimeout)
 {
   presence_status_ = 3;
@@ -1846,9 +1847,9 @@ TEST_F(TestGnomeSessionManager, QueryPresenceIdleAnswersAfterTheLoopWasHeldForLe
   EXPECT_EQ(session::PresenceAnswer::NOT_IDLE, AskPresence(manager, 1300));
 }
 
-// A loop that stood for longer than the timeout gets "no answer" although the
-// reply is there (measured: the timeout is dispatched first). It must never
-// be a false "not idle"; the controller asks again.
+// The asker's loop stands for longer than the timeout: "no answer", whatever
+// the session manager would have said (the timeout is dispatched first). It
+// must never be a false "not idle"; the controller asks again.
 TEST_F(TestGnomeSessionManager, QueryPresenceIdleWithTheLoopHeldLongerThanTheTimeout)
 {
   presence_status_ = 3;

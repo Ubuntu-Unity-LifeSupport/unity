@@ -48,10 +48,14 @@ const unsigned int IDLE_REARM_WAIT = 5000;
 const gint64 IDLE_STAGE_LATE = G_USEC_PER_SEC;
 const unsigned int IDLE_STAGE_MAX_LATE_ROUNDS = 3;
 // After the session is shown again or unlocked the session manager needs time
-// to notice it: its "no longer idle" came up to 1.9 s later in the measurements.
+// to notice it: its "no longer idle" came up to 1.6 s after the return and up
+// to 1.9 s after logind's Unlock in the measurements.
 const unsigned int IDLE_SETTLE = 3000;
 const gint64 IDLE_ANSWER_LATE = G_USEC_PER_SEC;
 const unsigned int IDLE_ANSWER_MAX_LATE_ROUNDS = 3;
+// A lock armed this shortly before unity learns that the session was just
+// shown again was armed on an answer from before the return.
+const gint64 IDLE_ARMED_RECENT = G_USEC_PER_SEC;
 const std::string SYSTEMD_LOCK_TARGET = "unity-screen-locked.target";
 const unsigned int TAKEOVER_GRAB_RETRY = 100;
 const unsigned int LOCK_GUARD_DISARM_TIMEOUT = 200;
@@ -119,6 +123,8 @@ Controller::Controller(DBusManager::Ptr const& dbus_manager,
   , idle_settle_(IDLE_SETTLE)
   , idle_answer_late_(IDLE_ANSWER_LATE)
   , idle_settle_until_(0)
+  , idle_armed_at_(0)
+  , idle_armed_recent_(IDLE_ARMED_RECENT)
   , idle_generation_(0)
   , session_active_(true)
   , idle_alive_(std::make_shared<bool>(true))
@@ -495,7 +501,6 @@ void Controller::OnNameStateChanged()
   auto state = dbus_manager_->name_state();
 
   DropIdleRearm("owner changed");
-  IdleKnowledgeChanged(false);
 
   if (state != DBusManager::NameState::OTHER)
   {
@@ -510,7 +515,10 @@ void Controller::OnNameStateChanged()
       else if (owner_was_active_)
       {
         DropPendingIdleLock("owner inactive");
-        IdleKnowledgeChanged(false);
+        // The locker un-blanked: on input, or at an unlock. The session
+        // manager needs its time to notice either.
+        StartIdleSettleTime();
+        IdleKnowledgeChanged(true);
       }
     });
   }
@@ -549,6 +557,10 @@ void Controller::OnNameStateChanged()
       OnLockRequested(true);
     }
   }
+
+  // Another owner: what was asked of the old one, or about to be, is void.
+  // If the session is still believed idle the question is put again.
+  IdleKnowledgeChanged(true);
 
   SyncInhibitor();
 }
@@ -713,7 +725,7 @@ void Controller::OnPresenceStatusChanged(bool is_idle)
 
     // The message can be old: unity's loop stands while the session is not
     // shown. It is acted on only on the session manager's present word.
-    ScheduleIdleQuestion();
+    ScheduleIdleQuestion(IdleStage::LOCK);
     return;
   }
 
@@ -743,16 +755,28 @@ void Controller::IdleKnowledgeChanged(bool schedule_question)
   if (!schedule_question || !presence_idle_ || !AsksBeforeIdleLock())
     return;
 
-  if (delegated_lock_timeout_ || (idle_stage_source_ && idle_stage_ == IdleStage::LOCK))
+  if (IdleLockIsArmed())
     return;
 
   if (IsLocked() || session_manager_->logind_locked_hint())
     return;
 
-  ScheduleIdleQuestion();
+  ScheduleIdleQuestion(IdleStage::LOCK);
 }
 
-void Controller::ScheduleIdleQuestion()
+bool Controller::IdleLockIsArmed() const
+{
+  return delegated_lock_timeout_ || (idle_stage_source_ && idle_stage_ == IdleStage::LOCK);
+}
+
+void Controller::StartIdleSettleTime()
+{
+  idle_settle_until_ = g_get_monotonic_time() + gint64(idle_settle_) * 1000;
+}
+
+// Asks now, or at the end of the settle time. One question is scheduled at a
+// time; the re-arm after an unlock goes the same way when its wait is over.
+void Controller::ScheduleIdleQuestion(IdleStage purpose)
 {
   idle_question_timeout_.reset();
 
@@ -766,16 +790,17 @@ void Controller::ScheduleIdleQuestion()
 
   if (now >= idle_settle_until_)
   {
-    AskIdleQuestion(IdleStage::LOCK, 0);
+    AskIdleQuestion(purpose, 0);
     return;
   }
 
   unsigned wait = (idle_settle_until_ - now + 999) / 1000;
   LOG_DEBUG(logger) << "Idle lock: settling, asked in " << wait << " ms";
 
-  idle_question_timeout_.reset(new glib::Timeout(wait, [this] {
-    AskIdleQuestion(IdleStage::LOCK, 0);
-    idle_question_timeout_.reset();
+  idle_question_timeout_.reset(new glib::Timeout(wait, [this, purpose] {
+    // Out of the way first: the answer can come inside the call.
+    glib::Source::UniquePtr self(std::move(idle_question_timeout_));
+    AskIdleQuestion(purpose, 0);
     return false;
   }));
 }
@@ -844,11 +869,21 @@ void Controller::OnIdleAnswer(unsigned generation, gint64 asked, IdleStage purpo
     return;
   }
 
+  // One arming per idleness: a second one would blank again and start the
+  // lock delay anew.
+  if (IdleLockIsArmed())
+  {
+    LOG_DEBUG(logger) << "Idle lock: already armed";
+    return;
+  }
+
   if (purpose == IdleStage::REARM)
   {
     LOG_DEBUG(logger) << "Idle lock: armed again after an unlock";
   }
 
+  DropIdleRearm("armed");
+  idle_armed_at_ = g_get_monotonic_time();
   ArmDelegatedIdleLock();
 }
 
@@ -857,7 +892,14 @@ void Controller::OnSessionActiveChanged(bool active)
   session_active_ = active;
 
   if (active)
-    idle_settle_until_ = g_get_monotonic_time() + gint64(idle_settle_) * 1000;
+  {
+    StartIdleSettleTime();
+
+    // The answer was handled before unity learned that the session had just
+    // been shown: it was for the time before the return.
+    if (IdleLockIsArmed() && g_get_monotonic_time() - idle_armed_at_ < idle_armed_recent_)
+      DropPendingIdleLock("armed before the return was seen");
+  }
 
   IdleKnowledgeChanged(active);
 }
@@ -913,7 +955,7 @@ void Controller::OnSessionUnlocked(const char* reason)
   DropPendingIdleLock(reason);
 
   // The re-arm below is the question that stays scheduled after an unlock.
-  idle_settle_until_ = g_get_monotonic_time() + gint64(idle_settle_) * 1000;
+  StartIdleSettleTime();
   IdleKnowledgeChanged(false);
 
   if (!IsDelegating() || !presence_idle_ || idle_rearm_timeout_ ||
@@ -985,7 +1027,13 @@ void Controller::RunIdleStage()
   {
     if (AsksBeforeIdleLock())
     {
-      AskIdleQuestion(IdleStage::REARM, 0);
+      if (IdleLockIsArmed())
+      {
+        LOG_DEBUG(logger) << "Idle re-arm dropped: already armed";
+        return;
+      }
+
+      ScheduleIdleQuestion(IdleStage::REARM);
       return;
     }
 

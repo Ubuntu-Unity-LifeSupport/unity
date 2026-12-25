@@ -73,8 +73,9 @@ const std::string DBUS_NAME = "com.canonical.Unity.Test.GnomeManager";
 namespace
 {
 const std::string SESSION_OPTIONS = "com.canonical.indicator.session";
-// Longer than one slow paint of the shell: a reply that waited in the socket
-// while the loop stood must not be taken for no reply.
+// Longer than one slow paint of the shell. A caller whose loop stood for longer
+// than this gets "no answer" whatever the session manager did (shown by a
+// test), so the caller asks again before it acts on that.
 const int PRESENCE_QUERY_TIMEOUT = 3000;
 const std::string SUPPRESS_DIALOGS_KEY = "suppress-logout-restart-shutdown";
 
@@ -184,7 +185,8 @@ GnomeManager::Impl::Impl(GnomeManager* manager, bool test_mode)
                                                                    "org.freedesktop.DBus.Properties",
                                                                    G_BUS_TYPE_SESSION,
                                                                    static_cast<GDBusProxyFlags>(G_DBUS_PROXY_FLAGS_DO_NOT_LOAD_PROPERTIES |
-                                                                                                G_DBUS_PROXY_FLAGS_DO_NOT_CONNECT_SIGNALS));
+                                                                                                G_DBUS_PROXY_FLAGS_DO_NOT_CONNECT_SIGNALS |
+                                                                                                G_DBUS_PROXY_FLAGS_DO_NOT_AUTO_START));
   }
 
   {
@@ -576,7 +578,7 @@ void GnomeManager::Impl::QueryPresenceIdle(Manager::PresenceAnswerCallback const
     }
 
     callback(status.GetUInt32() == PRESENCE_STATUS_IDLE ? PresenceAnswer::IDLE : PresenceAnswer::NOT_IDLE);
-  }, nullptr, G_DBUS_CALL_FLAGS_NONE, PRESENCE_QUERY_TIMEOUT);
+  }, nullptr, G_DBUS_CALL_FLAGS_NO_AUTO_START, PRESENCE_QUERY_TIMEOUT);
 }
 
 void GnomeManager::Impl::CancelAction()

@@ -91,7 +91,9 @@ private:
   void OnSessionUnlocked(const char* reason);
   bool AsksBeforeIdleLock() const;
   void IdleKnowledgeChanged(bool schedule_question);
-  void ScheduleIdleQuestion();
+  void ScheduleIdleQuestion(IdleStage purpose);
+  bool IdleLockIsArmed() const;
+  void StartIdleSettleTime();
   void AskIdleQuestion(IdleStage purpose, unsigned late_rounds);
   void OnIdleAnswer(unsigned generation, gint64 asked, IdleStage purpose, unsigned late_rounds, session::PresenceAnswer answer);
   void OnSessionActiveChanged(bool active);
@@ -154,6 +156,8 @@ private:
   unsigned idle_settle_;
   gint64 idle_answer_late_;
   gint64 idle_settle_until_;
+  gint64 idle_armed_at_;
+  gint64 idle_armed_recent_;
   unsigned idle_generation_;
   bool session_active_;
   std::shared_ptr<bool> idle_alive_;
