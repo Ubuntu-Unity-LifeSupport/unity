@@ -1727,5 +1727,28 @@ TEST_F(TestLockScreenController, UnitysOwnLockScreenDoesNotAsk)
   Utils::WaitForTimeoutMSec(300);
 }
 
+// Unity owned the screen saver's name when the session went idle; then another
+// locker takes the name. The question is put again, to the session manager,
+// and on "idle" the new owner is asked to blank: nothing is left unasked.
+TEST_F(TestLockScreenControllerReplaced, AnOwnerChangeWhileIdlePutsTheQuestionAgain)
+{
+  unsigned asked = 0;
+  ON_CALL(*session_manager, QueryPresenceIdle(_)).WillByDefault(Invoke([&asked] (session::Manager::PresenceAnswerCallback const& cb) {
+    ++asked;
+    cb(session::PresenceAnswer::IDLE);
+  }));
+
+  session_manager->presence_status_changed.emit(true);
+  Utils::WaitForTimeoutMSec(200);
+  EXPECT_EQ(0u, asked);
+
+  Replace();
+
+  Utils::WaitUntilMSec([this] { return !owner->set_active.empty(); }, true, 1500);
+  EXPECT_GE(asked, 1u);
+  ASSERT_FALSE(owner->set_active.empty());
+  EXPECT_TRUE(owner->set_active[0]);
+}
+
 } // lockscreen
 } // unity
