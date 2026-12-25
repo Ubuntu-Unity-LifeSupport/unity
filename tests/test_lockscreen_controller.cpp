@@ -1196,12 +1196,49 @@ TEST_F(TestLockScreenControllerAsks, AnswerNotIdleBlanksNothing)
   EXPECT_EQ(1u, questions.size());
 }
 
-TEST_F(TestLockScreenControllerAsks, NoAnswerArmsAsBefore)
+// Fails closed, but not on the first "no answer": a loop that stood for longer
+// than the call's timeout gives one although the reply is there.
+TEST_F(TestLockScreenControllerAsks, NoAnswerFourTimesArmsAsBefore)
+{
+  session_manager->presence_status_changed.emit(true);
+
+  for (unsigned round = 0; round < 3; ++round)
+  {
+    WaitForQuestions(round + 1);
+    questions[round](session::PresenceAnswer::NO_ANSWER);
+    EXPECT_TRUE(owner->set_active.empty());
+  }
+
+  WaitForQuestions(4);
+  questions[3](session::PresenceAnswer::NO_ANSWER);
+  Utils::WaitUntilMSec([this] { return owner->locks == 1; }, true, 1500);
+  EXPECT_EQ(1u, owner->set_active.size());
+  EXPECT_EQ(1u, owner->locks);
+  EXPECT_EQ(4u, questions.size());
+}
+
+TEST_F(TestLockScreenControllerAsks, NoAnswerThenNotIdleBlanksNothing)
 {
   session_manager->presence_status_changed.emit(true);
   WaitForQuestions(1);
-
   questions[0](session::PresenceAnswer::NO_ANSWER);
+  WaitForQuestions(2);
+
+  questions[1](session::PresenceAnswer::NOT_IDLE);
+  Settle(600);
+  EXPECT_TRUE(owner->set_active.empty());
+  EXPECT_EQ(0u, owner->locks);
+  EXPECT_EQ(2u, questions.size());
+}
+
+TEST_F(TestLockScreenControllerAsks, NoAnswerThenIdleArms)
+{
+  session_manager->presence_status_changed.emit(true);
+  WaitForQuestions(1);
+  questions[0](session::PresenceAnswer::NO_ANSWER);
+  WaitForQuestions(2);
+
+  questions[1](session::PresenceAnswer::IDLE);
   Utils::WaitUntilMSec([this] { return owner->locks == 1; }, true, 1500);
   EXPECT_EQ(1u, owner->set_active.size());
   EXPECT_EQ(1u, owner->locks);

@@ -138,6 +138,7 @@ R"(<node>
 const std::string SESSION_MANAGER_PRESENCE =
 R"(<node>
   <interface name="org.gnome.SessionManager.Presence">
+    <property name="status" type="u" access="read"/>
     <signal name="StatusChanged">
       <arg name="new_status" type="u" />
     </signal>
@@ -223,6 +224,12 @@ struct TestGnomeSessionManager : testing::Test
     session_manager_ = std::make_shared<DBusServer>();
     session_manager_->AddObjects(introspection::SESSION_MANAGER, SESSION_MANAGER_PATH);
     session_manager_->AddObjects(introspection::SESSION_MANAGER_PRESENCE, SESSION_MANAGER_PRESENCE_PATH);
+    session_manager_->GetObject("org.gnome.SessionManager.Presence")->SetPropertyGetter([] (std::string const& property) -> GVariant* {
+      if (property == "status")
+        return g_variant_new_uint32(presence_status_);
+
+      return nullptr;
+    });
     session_manager_->GetObjects().front()->SetMethodsCallsHandler([&] (std::string const& method, GVariant*) -> GVariant* {
       if (method == "CanShutdown")
       {
@@ -377,6 +384,7 @@ struct TestGnomeSessionManager : testing::Test
   }
 
   static bool can_shutdown_;
+  static unsigned presence_status_;
   static bool can_suspend_;
   static bool can_hibernate_;
   static bool locked_hint_;
@@ -398,6 +406,7 @@ DBusServer::Ptr TestGnomeSessionManager::session_manager_;
 DBusServer::Ptr TestGnomeSessionManager::display_manager_seat_;
 DBusProxy::Ptr TestGnomeSessionManager::shell_proxy_;
 bool TestGnomeSessionManager::can_shutdown_;
+unsigned TestGnomeSessionManager::presence_status_ = 0;
 bool TestGnomeSessionManager::can_suspend_;
 bool TestGnomeSessionManager::can_hibernate_;
 bool TestGnomeSessionManager::locked_hint_ = false;
@@ -1775,6 +1784,77 @@ TEST_F(TestGnomeSessionManager, NoLockWhenLockingDisabled)
   EXPECT_FALSE(lock_emitted);
 
   DisableScreenLocking(false);
+}
+
+namespace
+{
+session::PresenceAnswer AskPresence(session::Manager::Ptr const& manager, unsigned hold_the_loop_msec = 0)
+{
+  bool answered = false;
+  auto answer = session::PresenceAnswer::NOT_IDLE;
+
+  manager->QueryPresenceIdle([&answered, &answer] (session::PresenceAnswer a) {
+    answered = true;
+    answer = a;
+  });
+
+  if (hold_the_loop_msec)
+    g_usleep(hold_the_loop_msec * 1000);
+
+  Utils::WaitUntilMSec(answered, 3000);
+  EXPECT_TRUE(answered);
+  return answer;
+}
+}
+
+TEST_F(TestGnomeSessionManager, QueryPresenceIdleAnswersIdle)
+{
+  presence_status_ = 3;
+  EXPECT_EQ(session::PresenceAnswer::IDLE, AskPresence(manager));
+}
+
+TEST_F(TestGnomeSessionManager, QueryPresenceIdleAnswersNotIdle)
+{
+
+  for (unsigned status : {0u, 1u, 2u})
+  {
+    presence_status_ = status;
+    EXPECT_EQ(session::PresenceAnswer::NOT_IDLE, AskPresence(manager));
+  }
+}
+
+// A session manager without the Presence object answers with an error.
+TEST_F(TestGnomeSessionManager, QueryPresenceIdleIsNoAnswerOnAnError)
+{
+  auto presence = session_manager_->GetObject("org.gnome.SessionManager.Presence");
+  ASSERT_TRUE(session_manager_->RemoveObject(presence));
+
+  EXPECT_EQ(session::PresenceAnswer::NO_ANSWER, AskPresence(manager));
+
+  ASSERT_TRUE(session_manager_->AddObject(presence, SESSION_MANAGER_PRESENCE_PATH));
+  presence_status_ = 3;
+  EXPECT_EQ(session::PresenceAnswer::IDLE, AskPresence(manager));
+}
+
+// A loop that stood for less than the call's timeout (one slow paint of the
+// shell) still gets the reply that waited in the socket.
+TEST_F(TestGnomeSessionManager, QueryPresenceIdleAnswersAfterTheLoopWasHeldForLessThanTheTimeout)
+{
+  presence_status_ = 3;
+  EXPECT_EQ(session::PresenceAnswer::IDLE, AskPresence(manager, 1300));
+  presence_status_ = 0;
+  EXPECT_EQ(session::PresenceAnswer::NOT_IDLE, AskPresence(manager, 1300));
+}
+
+// A loop that stood for longer than the timeout gets "no answer" although the
+// reply is there (measured: the timeout is dispatched first). It must never
+// be a false "not idle"; the controller asks again.
+TEST_F(TestGnomeSessionManager, QueryPresenceIdleWithTheLoopHeldLongerThanTheTimeout)
+{
+  presence_status_ = 3;
+  auto answer = AskPresence(manager, 3400);
+  EXPECT_NE(session::PresenceAnswer::NOT_IDLE, answer);
+  std::cout << "answer after a held loop: " << (answer == session::PresenceAnswer::IDLE ? "IDLE" : "NO_ANSWER") << std::endl;
 }
 
 TEST_F(TestGnomeSessionManager, PresenceStatusChanged)

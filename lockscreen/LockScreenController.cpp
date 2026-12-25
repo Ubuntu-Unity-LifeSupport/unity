@@ -813,7 +813,16 @@ void Controller::OnIdleAnswer(unsigned generation, gint64 asked, IdleStage purpo
 
   if (answer == session::PresenceAnswer::NO_ANSWER)
   {
-    // Fails closed: an idle lock on doubtful information is the safe side.
+    // A loop that stood for longer than the call's timeout gives "no answer"
+    // although the reply is there: asked again before it counts. Then it
+    // fails closed: an idle lock on doubtful information is the safe side.
+    if (late_rounds < IDLE_ANSWER_MAX_LATE_ROUNDS)
+    {
+      LOG_DEBUG(logger) << "Idle lock: no answer, asked again";
+      AskIdleQuestion(purpose, late_rounds + 1);
+      return;
+    }
+
     LOG_DEBUG(logger) << "Idle lock: no answer, armed";
   }
   else if (g_get_monotonic_time() - asked > idle_answer_late_)

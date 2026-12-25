@@ -73,7 +73,9 @@ const std::string DBUS_NAME = "com.canonical.Unity.Test.GnomeManager";
 namespace
 {
 const std::string SESSION_OPTIONS = "com.canonical.indicator.session";
-const int PRESENCE_QUERY_TIMEOUT = 1000;
+// Longer than one slow paint of the shell: a reply that waited in the socket
+// while the loop stood must not be taken for no reply.
+const int PRESENCE_QUERY_TIMEOUT = 3000;
 const std::string SUPPRESS_DIALOGS_KEY = "suppress-logout-restart-shutdown";
 
 const std::string GNOME_LOCKDOWN_OPTIONS = "org.gnome.desktop.lockdown";
