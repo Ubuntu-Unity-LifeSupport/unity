@@ -1,3 +1,18 @@
+unity (7.7.1+26.04.20260306-0ubuntu3+unity28) resolute; urgency=medium
+
+  * Open the Dash's lenses by their Super shortcuts (Super+A, F, M, C, V)
+    when a non-Latin keyboard layout is active (LP: #1280759). The key's
+    symbol was taken from the active layout and compared by name with the
+    lens's Latin letter, so with a Russian or Greek layout nothing opened
+    and the letter was typed into the focused window. If that comparison
+    finds no lens, the lens whose letter has the pressed key's code is now
+    opened, as the launcher does for Super+number and Super+T: the key of
+    the letter in the active layout, or the key at its US position when
+    the active layout has no such letter. Nothing changes for Latin
+    layouts.
+
+ -- Ubuntu Unity Life Support <mihail.rozshko@gmail.com>  Fri, 25 Dec 2026 18:25:34 +0000
+
 unity (7.7.1+26.04.20260306-0ubuntu3+unity27) resolute; urgency=medium
 
   * lockscreen: with another screen locker in use, a pending idle lock
