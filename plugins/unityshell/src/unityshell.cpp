@@ -655,10 +655,10 @@ void UnityScreen::OnViewHidden(nux::BaseWindow *bw)
 
 void UnityScreen::EnsureSuperKeybindings()
 {
-  for (auto action : _shortcut_actions)
-    screen->removeAction(action.get());
-
-  _shortcut_actions.clear ();
+  // The new actions are added before the old ones are removed: compiz counts
+  // its key grabs, so a key that stays bound is never left without a grab.
+  ShortcutActions old_actions;
+  old_actions.swap(_shortcut_actions);
 
   for (auto shortcut : launcher_controller_->GetAllShortcuts())
   {
@@ -670,6 +670,9 @@ void UnityScreen::EnsureSuperKeybindings()
 
   for (auto shortcut : dash_controller_->GetAllShortcuts())
     CreateSuperNewAction(shortcut, impl::ActionModifiers::NONE);
+
+  for (auto const& action : old_actions)
+    screen->removeAction(action.get());
 }
 
 void UnityScreen::CreateSuperNewAction(char shortcut, impl::ActionModifiers flag)
