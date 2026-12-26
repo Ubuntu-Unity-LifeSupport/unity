@@ -1,3 +1,22 @@
+unity (7.7.1+26.04.20260306-0ubuntu3+unity30) resolute; urgency=medium
+
+  * lockscreen: after the right password, or after coming back to the
+    session from another console, the screen no longer goes black again
+    by itself. With another screen locker in use, unity blanked the
+    screen and armed the idle lock the moment it handled the session
+    manager's "idle" message, also when that message was old: unity does
+    not run while the session is not shown, and handled it at the return.
+    Unity now asks the session manager for its present state first, and
+    not before 3 seconds after the session was shown again or unlocked.
+  * What this costs: an idle time that ends within 3 seconds after such a
+    return or unlock is blanked and locked up to 3 seconds later. If the
+    session manager does not reply at all, the idle lock comes up to 12
+    seconds later (unity asks four times and then locks as before).
+  * Unchanged: unity's own lock screen, and the screen reader and
+    on-screen keyboard mode of the lock screen (UNITY-20261225-007).
+
+ -- Ubuntu Unity Life Support <mihail.rozshko@gmail.com>  Sat, 26 Dec 2026 00:27:51 +0000
+
 unity (7.7.1+26.04.20260306-0ubuntu3+unity29) resolute; urgency=medium
 
   * Do not lose a key pressed shortly after Super (LP: #994161). On every
