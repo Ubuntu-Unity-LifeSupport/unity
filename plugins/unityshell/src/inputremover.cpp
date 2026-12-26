@@ -255,7 +255,11 @@ compiz::WindowInputRemover::sendShapeNotify ()
   }
   else
   {
-    XQueryTree (mDpy, mShapeWindow, &rootReturn, &parentReturn, &children, &nchildren);
+    if (!XQueryTree (mDpy, mShapeWindow, &rootReturn, &parentReturn, &children, &nchildren))
+      return;
+
+    if (children)
+      XFree (children);
 
     xsev.x = 0;
     xsev.y = 0;
