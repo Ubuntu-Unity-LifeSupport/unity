@@ -1,3 +1,20 @@
+unity (7.7.1+26.04.20260306-0ubuntu3+unity31) resolute; urgency=medium
+
+  * unityshell: after the desktop shell restarts or crashes, windows that
+    were minimized or hidden by "show desktop" are back on the screen and
+    usable. Before, after a crash they could be left unreachable (a
+    minimized window: gone from the screen and from Alt+Tab) or drawn but
+    dead (a window hidden by "show desktop": visible, but taking no clicks
+    and no keys); a restart while the desktop was shown left the windows
+    visible but impossible to activate. The cost: minimized windows come
+    back un-minimized, "show desktop" does not survive a restart, and the
+    windows that were brought back do not get the focus until the user
+    picks one.
+  * unityshell: check the result of a window tree query made when a
+    hidden window's input shape is removed again, and free its result.
+
+ -- Ubuntu Unity Life Support <mihail.rozshko@gmail.com>  Sat, 26 Dec 2026 08:18:46 +0000
+
 unity (7.7.1+26.04.20260306-0ubuntu3+unity30) resolute; urgency=medium
 
   * lockscreen: after the right password, or after coming back to the
