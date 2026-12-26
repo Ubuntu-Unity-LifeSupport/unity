@@ -542,6 +542,7 @@ if (GMOCK_SOURCE_DIR)
                        check-gtest-headless
                        check-gtest-slow-headless
                        check-dbus
+                       check-input-remover-recovery-headless
                       )
 
     add_custom_target (gcheck DEPENDS check)

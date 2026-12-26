@@ -116,11 +116,12 @@ compiz::WindowInputRemover::WindowInputRemover (Display *dpy,
     if (CheckWindowExists(mDpy, mShapeWindow, &width, &height, &border))
       if (checkRectangles(rects, &count, ordering,
                           width, height, border))
-        if (saveRectangles(rects, count, ordering))
+        if (saveRectangles(rects, count, Unsorted))
         {
           /* Tell the shape restore engine that we've got a removed
            * input shape here */
           mRemoved = true;
+          mShapeMask = XShapeInputSelected (mDpy, mShapeWindow);
           if (restoreInput())
             rectangles_restored = true;
         }
@@ -130,6 +131,19 @@ compiz::WindowInputRemover::WindowInputRemover (Display *dpy,
     if (!rectangles_restored)
     {
       free (rects);
+    }
+  }
+  else if (hasProperty())
+  {
+    /* A saved shape that cannot be used: make the whole window take
+     * input again */
+    unsigned int width, height, border;
+
+    if (CheckWindowExists(mDpy, mShapeWindow, &width, &height, &border))
+    {
+      mRemoved = true;
+      mShapeMask = XShapeInputSelected (mDpy, mShapeWindow);
+      restoreInput();
     }
   }
 
@@ -387,99 +401,94 @@ compiz::WindowInputRemover::queryProperty(XRectangle **input,
   Atom actualType;
   int actualFmt;
 
-  unsigned long nItems;
-  unsigned long nLeft;
+  unsigned long nItems = 0;
+  unsigned long nLeft = 0;
 
-  unsigned char *propData;
+  unsigned char *propData = NULL;
 
   const unsigned long headerLength = 3L;
+  const unsigned long maxRects = 32768L;
 
-  /* First query the first five bytes to figure out how
-   * long the rest of the property is going to be */
-  if (!XGetWindowProperty(mDpy,
-                          mPropWindow,
-                          mProperty,
-                          0L,
-                          headerLength,
-                          FALSE,
-                          type,
-                          &actualType,
-                          &actualFmt,
-                          &nItems,
-                          &nLeft,
-                          &propData))
+  if (XGetWindowProperty(mDpy,
+                         mPropWindow,
+                         mProperty,
+                         0L,
+                         headerLength + maxRects * 4,
+                         FALSE,
+                         type,
+                         &actualType,
+                         &actualFmt,
+                         &nItems,
+                         &nLeft,
+                         &propData) != Success)
   {
     return false;
   }
 
-  /* If type or format is mismatched, return false */
-  if (actualType != type ||
-      actualFmt != fmt ||
-      headerLength != nItems)
+  bool usable = false;
+
+  /* The property is used only if it was read whole and its length is
+   * the one its own header gives */
+  if (propData &&
+      actualType == type &&
+      actualFmt == fmt &&
+      nLeft == 0 &&
+      nItems >= headerLength)
   {
+    /* XXX: the cast to void * before the reinterpret_cast is a hack to calm down
+     *  gcc on ARM machines and its misalignment cast errors */
+    unsigned long *data = reinterpret_cast<unsigned long *>(static_cast<void *>(propData));
+    unsigned long count = data[1];
+
+    if (data[0] == propVersion &&
+        count <= maxRects &&
+        nItems == headerLength + count * 4)
+    {
+      XRectangle *rects = reinterpret_cast<XRectangle *>(calloc(count ? count : 1, sizeof(XRectangle)));
+
+      if (rects)
+      {
+        for (unsigned long i = 0; i < count; ++i)
+        {
+          const unsigned long position = headerLength + i * 4;
+
+          rects[i].x = data[position + 0];
+          rects[i].y = data[position + 1];
+          rects[i].width = data[position + 2];
+          rects[i].height = data[position + 3];
+        }
+
+        *input = rects;
+        *nInput = count;
+        *inputOrdering = data[2];
+        usable = true;
+      }
+    }
+  }
+
+  if (propData)
     XFree (propData);
+
+  return usable;
+}
+
+bool
+compiz::WindowInputRemover::hasProperty()
+{
+  Atom actualType = None;
+  int actualFmt;
+  unsigned long nItems, nLeft;
+  unsigned char *propData = NULL;
+
+  if (XGetWindowProperty(mDpy, mPropWindow, mProperty, 0L, 0L, FALSE,
+                         AnyPropertyType, &actualType, &actualFmt,
+                         &nItems, &nLeft, &propData) != Success)
     return false;
-  }
 
-  /* XXX: the cast to void * before the reinterpret_cast is a hack to calm down
-   *  gcc on ARM machines and its misalignment cast errors */
-  unsigned long *headerData = reinterpret_cast<unsigned long *>(static_cast<void *>(propData));
+  if (propData)
+    XFree (propData);
 
-  /* If version is mismatched, return false */
-  if (headerData[0] != propVersion)
-    return false;
-
-  /* New length is nInput * 4 + nBounding * 4 + headerSize */
-  unsigned long fullLength = *nInput * 4  + headerLength;
-
-  /* Free data and get the rest */
-  XFree (propData);
-
-  if (!XGetWindowProperty(mDpy,
-                          mPropWindow,
-                          mProperty,
-                          0L,
-                          fullLength,
-                          FALSE,
-                          type,
-                          &actualType,
-                          &actualFmt,
-                          &nItems,
-                          &nLeft,
-                          &propData))
-  {
-    return false;
-  }
-
-  /* Check to make sure we got everything */
-  if (fullLength != nItems)
-  {
-    printf ("warning, did not get full legnth");
-    return false;
-  }
-
-  unsigned long *data = reinterpret_cast<unsigned long *>(static_cast<void *>(propData));
-
-  /* Read in the header */
-  *nInput = data[1];
-  *inputOrdering = data[2];
-
-  /* Read in the rectangles */
-  *input = reinterpret_cast<XRectangle *>(calloc(1, sizeof(XRectangle) * *nInput));
-
-  for (int i = 0; i < *nInput; ++i)
-  {
-    const unsigned int position = headerLength + i * 4;
-
-    (*input)[i].x = data[position + 0];
-    (*input)[i].y = data[position + 1];
-    (*input[i]).width = data[position + 2];
-    (*input[i]).height = data[position + 3];
-  }
-
-  XFree (propData);
-
-  return true;
+  return actualType != None;
 }
 
 void

@@ -4767,25 +4767,30 @@ UnityWindow::UnityWindow(CompWindow* window)
   /* This needs to happen before we set our wrapable functions, since we
    * need to ask core (and not ourselves) whether or not the window is
    * minimized */
-  if (uScreen->optionGetShowMinimizedWindows() && window->mapNum() &&
-      WindowHasInconsistentShapeRects(screen->dpy (), window->id()))
-  {
-    /* Query the core function */
-    window->minimizedSetEnabled (this, false);
+  bool left_behind = WindowHasInconsistentShapeRects(screen->dpy (), window->id());
 
-    bool wasMinimized = window->minimized ();
-    if (wasMinimized)
-      window->unminimize ();
+  /* A shell that ended without restoring this window left its input shape
+   * removed: the remover's constructor puts it back */
+  if (left_behind)
+    compiz::WindowInputRemover (screen->dpy (), window->id (), window->id ());
+
+  /* Ask core, not ourselves */
+  window->minimizeSetEnabled (this, false);
+  window->unminimizeSetEnabled (this, false);
+  window->minimizedSetEnabled (this, false);
+
+  if (left_behind && window->minimized ())
+    window->unminimize ();
+
+  if (window->mapNum() && !window->minimized () && !window->shaded () &&
+      (window->state () & CompWindowStateHiddenMask))
+    window->changeState (window->state () & ~CompWindowStateHiddenMask);
+
+  if (left_behind && uScreen->optionGetShowMinimizedWindows() && window->mapNum())
+  {
+    window->minimizeSetEnabled (this, true);
+    window->unminimizeSetEnabled (this, true);
     window->minimizedSetEnabled (this, true);
-
-    if (wasMinimized)
-      window->minimize ();
-  }
-  else
-  {
-    window->minimizeSetEnabled (this, false);
-    window->unminimizeSetEnabled (this, false);
-    window->minimizedSetEnabled (this, false);
   }
 
   /* Keep this after the optionGetShowMIntrospectable.hinimizedWindows branch */

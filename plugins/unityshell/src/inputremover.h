@@ -77,6 +77,7 @@ private:
   bool queryProperty(XRectangle **input,
                      int *nInput,
                      int *inputOrdering);
+  bool hasProperty();
 
   bool writeProperty(XRectangle *input,
                      int nInput,
