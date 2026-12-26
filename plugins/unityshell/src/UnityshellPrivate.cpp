@@ -40,6 +40,22 @@ std::string CreateActionString(std::string const& modifiers,
   return ret;
 }
 
+char ShortcutForKeycode(std::vector<char> const& shortcuts,
+                        unsigned keycode,
+                        std::function<unsigned(char)> const& keycode_of)
+{
+  if (!keycode)
+    return 0;
+
+  for (char shortcut : shortcuts)
+  {
+    if (static_cast<unsigned char>(shortcut) < 0x80 && keycode_of(shortcut) == keycode)
+      return shortcut;
+  }
+
+  return 0;
+}
+
 bool IsPlainSessionId(std::string const& id)
 {
   if (id.empty() || id.size() > 64)

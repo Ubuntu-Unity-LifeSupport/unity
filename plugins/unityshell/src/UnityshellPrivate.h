@@ -20,7 +20,9 @@
 #ifndef UNITYSHELL_UNITYSHELL_PRIVATE_H
 #define UNITYSHELL_UNITYSHELL_PRIVATE_H
 
+#include <functional>
 #include <string>
+#include <vector>
 
 namespace unity
 {
@@ -39,6 +41,11 @@ enum class ActionModifiers
 std::string CreateActionString(std::string const& modifiers,
                                char shortcut,
                                ActionModifiers flag = ActionModifiers::NONE);
+
+// The shortcut whose key is the pressed one, or 0: for a layout in which that key gives another symbol.
+char ShortcutForKeycode(std::vector<char> const& shortcuts,
+                        unsigned keycode,
+                        std::function<unsigned(char)> const& keycode_of);
 
 // Unity's lock stamp at startup: it names the logind session that was locked.
 enum class LockStampRead { MISSING, UNREADABLE, READ };

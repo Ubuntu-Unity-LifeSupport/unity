@@ -90,6 +90,39 @@ TEST(DeltaRestrainment, RestrainOutY)
   EXPECT_EQ (y, 0);
 }
 
+TEST(TestUnityshellPrivate, TestShortcutForKeycode)
+{
+  // The key codes of a us layout; 'x' has no key.
+  auto keycode_of = [] (char c) -> unsigned {
+    switch (c)
+    {
+      case 'a': return 38;
+      case 'f': return 41;
+      case 'm': return 58;
+      default: return 0;
+    }
+  };
+  std::vector<char> shortcuts = {'a', 'f', 'x', 'm'};
+
+  EXPECT_EQ(impl::ShortcutForKeycode(shortcuts, 38, keycode_of), 'a');
+  EXPECT_EQ(impl::ShortcutForKeycode(shortcuts, 41, keycode_of), 'f');
+  EXPECT_EQ(impl::ShortcutForKeycode(shortcuts, 58, keycode_of), 'm');
+
+  // A key that carries no shortcut.
+  EXPECT_EQ(impl::ShortcutForKeycode(shortcuts, 24, keycode_of), 0);
+
+  // Key code 0 is "no key": a shortcut without a key must not match it.
+  EXPECT_EQ(impl::ShortcutForKeycode(shortcuts, 0, keycode_of), 0);
+
+  EXPECT_EQ(impl::ShortcutForKeycode({}, 38, keycode_of), 0);
+
+  // Only ASCII shortcuts are looked up.
+  int calls = 0;
+  auto counting = [&calls] (char) -> unsigned { ++calls; return 38; };
+  EXPECT_EQ(impl::ShortcutForKeycode({static_cast<char>(0xd1)}, 38, counting), 0);
+  EXPECT_EQ(calls, 0);
+}
+
 TEST(TestUnityshellPrivate, TestCreateActionString)
 {
   EXPECT_EQ(impl::CreateActionString("<Super>", 'a'), "<Super>a");
