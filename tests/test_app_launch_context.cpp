@@ -17,6 +17,7 @@
 
 #include <config.h>
 #include <gtest/gtest.h>
+#include <glib/gstdio.h>
 #include "unity-shared/AppLaunchContext.h"
 
 using namespace unity;
@@ -58,7 +59,12 @@ TEST(TestAppLaunchContext, LaunchEventFromFile)
 
 TEST(TestAppLaunchContext, NoLaunchEventForHiddenEntry)
 {
-  auto const& info = AppInfo("NoDisplay=true\n");
+  std::string path = glib::gchar_to_string(g_build_filename(g_get_tmp_dir(), "unity-test-hidden.desktop", nullptr));
+  std::string data = "[Desktop Entry]\nType=Application\nName=Launch Test\nExec=/bin/true\nNoDisplay=true\n";
+  ASSERT_TRUE(g_file_set_contents(path.c_str(), data.c_str(), data.size(), nullptr));
+
+  glib::Object<GAppInfo> info(G_APP_INFO(g_desktop_app_info_new_from_filename(path.c_str())));
+  g_unlink(path.c_str());
   ASSERT_TRUE(info);
   EXPECT_FALSE(CreateLaunchEvent(info));
 }
