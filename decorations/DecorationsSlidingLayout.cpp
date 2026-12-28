@@ -93,6 +93,19 @@ void SlidingLayout::SetInputItem(Item::Ptr const& input)
   Relayout();
 }
 
+void SlidingLayout::Damage()
+{
+  // Title::SetX can move a title that the theme aligns to the center
+  // outside of the layout's own area
+  BasicContainer::Damage();
+
+  for (auto const& item : items_)
+  {
+    if (item)
+      item->Damage();
+  }
+}
+
 void SlidingLayout::DoRelayout()
 {
   nux::Size contents;

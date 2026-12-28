@@ -77,7 +77,7 @@ public:
   std::shared_ptr<BasicContainer> GetParent() const;
   std::shared_ptr<BasicContainer> GetTopParent() const;
 
-  void Damage();
+  virtual void Damage();
   virtual void Draw(GLWindow*, GLMatrix const&, GLWindowPaintAttrib const&, CompRegion const&, unsigned mask) {}
 
 protected:

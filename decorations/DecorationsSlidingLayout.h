@@ -41,6 +41,7 @@ public:
 
   void SetMainItem(Item::Ptr const& main);
   void SetInputItem(Item::Ptr const& input);
+  void Damage() override;
 
 protected:
   void Draw(GLWindow*, GLMatrix const&, GLWindowPaintAttrib const&, CompRegion const&, unsigned mask) override;
