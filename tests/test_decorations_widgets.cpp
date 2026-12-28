@@ -18,6 +18,7 @@
  */
 
 #include "decoration_mock_item.h"
+#include "DecorationsSlidingLayout.h"
 
 namespace
 {
@@ -537,6 +538,44 @@ TEST_F(TestDecorationLayout, RecursivelyRelayoutsOnGeometryChanges)
     EXPECT_CALL(*c, DoRelayout()).Times(AtLeast(1));
 
   item->SetSize(item->Geometry().width()+1, item->Geometry().height()+1);
+}
+
+struct TestDecorationSlidingLayout : Test
+{
+  TestDecorationSlidingLayout()
+    : layout(std::make_shared<SlidingLayout>())
+    , title(SizedMockItem(200, 20))
+    , menus(SizedMockItem(300, 20))
+  {
+    layout->SetMainItem(title);
+    layout->SetInputItem(menus);
+    Mock::VerifyAndClearExpectations(title.get());
+    Mock::VerifyAndClearExpectations(menus.get());
+  }
+
+  SlidingLayout::Ptr layout;
+  MockItem::Ptr title;
+  MockItem::Ptr menus;
+};
+
+TEST_F(TestDecorationSlidingLayout, DamageIncludesItems)
+{
+  EXPECT_CALL(*title, Damage()).Times(AtLeast(1));
+  EXPECT_CALL(*menus, Damage()).Times(AtLeast(1));
+  layout->Damage();
+}
+
+TEST_F(TestDecorationSlidingLayout, DamageWithoutInputItem)
+{
+  layout->SetInputItem(nullptr);
+  EXPECT_CALL(*title, Damage()).Times(AtLeast(1));
+  layout->Damage();
+}
+
+TEST_F(TestDecorationSlidingLayout, ReplacingInputItemDamagesPreviousOne)
+{
+  EXPECT_CALL(*menus, Damage()).Times(AtLeast(1));
+  layout->SetInputItem(SizedMockItem(50, 20));
 }
 
 }

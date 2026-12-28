@@ -61,6 +61,8 @@ struct MockItem : public SimpleItem
   MOCK_METHOD1(SetMinWidth, void(int));
   MOCK_METHOD1(SetMinHeight, void(int));
 
+  MOCK_METHOD0(Damage, void());
+
   MOCK_METHOD2(MotionEvent, void(CompPoint const&, Time));
   MOCK_METHOD3(ButtonDownEvent, void(CompPoint const&, unsigned, Time));
   MOCK_METHOD3(ButtonUpEvent, void(CompPoint const&, unsigned, Time));
