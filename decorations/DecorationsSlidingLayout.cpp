@@ -75,6 +75,9 @@ void SlidingLayout::SetInputItem(Item::Ptr const& input)
   if (input_item_ == input)
     return;
 
+  // Redraw the area of the previous item, the new one can be smaller
+  Damage();
+
   if (input_item_)
     input_item_->SetParent(nullptr);
 
