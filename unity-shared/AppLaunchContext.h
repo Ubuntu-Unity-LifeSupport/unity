@@ -19,6 +19,8 @@
 #define UNITY_SHARED_APP_LAUNCH_CONTEXT_H
 
 #include <gdk/gdk.h>
+#include <gio/gdesktopappinfo.h>
+#include <zeitgeist.h>
 #include <X11/X.h>
 #include <UnityCore/GLibWrapper.h>
 
@@ -29,6 +31,10 @@ namespace unity
 // is moved into its own app-gnome-<id>-<pid>.scope, as GNOME Shell does, so it
 // does not live and die in unity7.service with compiz.
 glib::Object<GdkAppLaunchContext> CreateAppLaunchContext(Time timestamp);
+
+// The event zeitgeist-datahub logs when Unity starts this application as a
+// process; null for an entry that is not shown in menus.
+glib::Object<ZeitgeistEvent> CreateLaunchEvent(GAppInfo*);
 
 }
 

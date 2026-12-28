@@ -19,6 +19,7 @@
 
 #include <gio/gio.h>
 #include <NuxCore/Logger.h>
+#include <UnityCore/DesktopUtilities.h>
 
 #define GNOME_DESKTOP_USE_UNSTABLE_API
 extern "C" {
@@ -59,13 +60,28 @@ void OnScopeStarted(GObject*, GAsyncResult* res, gpointer)
   g_clear_error(&error);
 }
 
+// GLib announces only the processes it starts on the bus, and that signal is
+// what zeitgeist-datahub logs. A D-Bus activated application is logged here:
+// sending the signal with pid 0 instead would make bamf match windows without
+// a pid to that application.
+void LogLaunch(GAppInfo* info)
+{
+  auto const& event = CreateLaunchEvent(info);
+
+  if (event)
+    zeitgeist_log_insert_event_no_reply(zeitgeist_log_get_default(), event, nullptr);
+}
+
 void OnLaunched(GAppLaunchContext*, GAppInfo* info, GVariant* platform_data, gpointer)
 {
   gint32 pid = 0;
 
   // pid 0: activated over D-Bus, the application already runs in its own unit.
   if (!g_variant_lookup(platform_data, "pid", "i", &pid) || pid <= 0)
+  {
+    LogLaunch(info);
     return;
+  }
 
   const char* name = g_app_info_get_id(info);
 
@@ -75,6 +91,37 @@ void OnLaunched(GAppLaunchContext*, GAppInfo* info, GVariant* platform_data, gpo
   gnome_start_systemd_scope(name, pid, nullptr, session_bus, nullptr, OnScopeStarted, nullptr);
 }
 
+}
+
+glib::Object<ZeitgeistEvent> CreateLaunchEvent(GAppInfo* info)
+{
+  glib::Object<ZeitgeistEvent> event;
+
+  if (!G_IS_DESKTOP_APP_INFO(info) || !g_app_info_should_show(info))
+    return event;
+
+  std::string id = glib::gchar_to_string(g_app_info_get_id(info));
+
+  if (id.empty())
+    id = DesktopUtilities::GetDesktopID(glib::gchar_to_string(g_desktop_app_info_get_filename(G_DESKTOP_APP_INFO(info))));
+
+  if (id.empty())
+    return event;
+
+  glib::Object<ZeitgeistSubject> subject(zeitgeist_subject_new());
+  zeitgeist_subject_set_uri(subject, ("application://" + id).c_str());
+  zeitgeist_subject_set_interpretation(subject, ZEITGEIST_NFO_SOFTWARE);
+  zeitgeist_subject_set_manifestation(subject, ZEITGEIST_NFO_SOFTWARE_ITEM);
+  zeitgeist_subject_set_mimetype(subject, "application/x-desktop");
+  zeitgeist_subject_set_text(subject, g_app_info_get_display_name(info));
+
+  event = zeitgeist_event_new();
+  zeitgeist_event_set_interpretation(event, ZEITGEIST_ZG_ACCESS_EVENT);
+  zeitgeist_event_set_manifestation(event, ZEITGEIST_ZG_USER_ACTIVITY);
+  zeitgeist_event_set_actor(event, "application://compiz.desktop");
+  zeitgeist_event_add_subject(event, subject);
+
+  return event;
 }
 
 glib::Object<GdkAppLaunchContext> CreateAppLaunchContext(Time timestamp)
