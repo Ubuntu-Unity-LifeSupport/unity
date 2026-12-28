@@ -60,16 +60,51 @@ void OnScopeStarted(GObject*, GAsyncResult* res, gpointer)
   g_clear_error(&error);
 }
 
+void OnLaunchLogged(GObject* bus, GAsyncResult* res, gpointer)
+{
+  GError* error = nullptr;
+  GVariant* ids = g_dbus_connection_call_finish(G_DBUS_CONNECTION(bus), res, &error);
+
+  if (!ids)
+    LOG_WARN(logger) << "Could not log the launch of an application: " << (error ? error->message : "");
+  else
+    g_variant_unref(ids);
+
+  g_clear_error(&error);
+}
+
+void OnBusForLaunch(GObject*, GAsyncResult* res, gpointer data)
+{
+  auto* events = static_cast<GVariant*>(data);
+  GDBusConnection* bus = g_bus_get_finish(res, nullptr);
+
+  if (bus)
+  {
+    g_dbus_connection_call(bus, "org.gnome.zeitgeist.Engine", "/org/gnome/zeitgeist/log/activity",
+                           "org.gnome.zeitgeist.Log", "InsertEvents", events, G_VARIANT_TYPE("(au)"),
+                           G_DBUS_CALL_FLAGS_NONE, -1, nullptr, OnLaunchLogged, nullptr);
+    g_object_unref(bus);
+  }
+
+  g_variant_unref(events);
+}
+
 // GLib announces only the processes it starts on the bus, and that signal is
 // what zeitgeist-datahub logs. A D-Bus activated application is logged here:
 // sending the signal with pid 0 instead would make bamf match windows without
-// a pid to that application.
+// a pid to that application. Not with ZeitgeistLog, whose constructor runs a
+// main loop of its own until zeitgeist has answered.
 void LogLaunch(GAppInfo* info)
 {
   auto const& event = CreateLaunchEvent(info);
 
-  if (event)
-    zeitgeist_log_insert_event_no_reply(zeitgeist_log_get_default(), event, nullptr);
+  if (!event)
+    return;
+
+  GVariant* variant = zeitgeist_event_to_variant(event);
+  GVariant* events = g_variant_new_array(G_VARIANT_TYPE("(asaasay)"), &variant, 1);
+  g_bus_get(G_BUS_TYPE_SESSION, nullptr, OnBusForLaunch, g_variant_ref_sink(g_variant_new_tuple(&events, 1)));
+  g_variant_unref(variant);
 }
 
 void OnLaunched(GAppLaunchContext*, GAppInfo* info, GVariant* platform_data, gpointer)
@@ -116,6 +151,7 @@ glib::Object<ZeitgeistEvent> CreateLaunchEvent(GAppInfo* info)
   zeitgeist_subject_set_text(subject, g_app_info_get_display_name(info));
 
   event = zeitgeist_event_new();
+  zeitgeist_event_set_timestamp(event, g_get_real_time() / 1000);
   zeitgeist_event_set_interpretation(event, ZEITGEIST_ZG_ACCESS_EVENT);
   zeitgeist_event_set_manifestation(event, ZEITGEIST_ZG_USER_ACTIVITY);
   zeitgeist_event_set_actor(event, "application://compiz.desktop");

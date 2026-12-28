@@ -45,12 +45,12 @@ TEST(TestAppLaunchContext, LaunchEventFromFile)
   EXPECT_STREQ(ZEITGEIST_ZG_ACCESS_EVENT, zeitgeist_event_get_interpretation(event));
   EXPECT_STREQ(ZEITGEIST_ZG_USER_ACTIVITY, zeitgeist_event_get_manifestation(event));
   EXPECT_STREQ("application://compiz.desktop", zeitgeist_event_get_actor(event));
+  EXPECT_NEAR(g_get_real_time() / 1000, zeitgeist_event_get_timestamp(event), 10000);
   ASSERT_EQ(1, zeitgeist_event_num_subjects(event));
 
   glib::Object<ZeitgeistSubject> subject(zeitgeist_event_get_subject(event, 0), glib::AddRef());
   std::string uri = glib::gchar_to_string(zeitgeist_subject_get_uri(subject));
-  EXPECT_EQ(0u, uri.find("application://"));
-  EXPECT_NE(std::string::npos, uri.find("org.gnome.Software.desktop"));
+  EXPECT_EQ("application://org.gnome.Software.desktop", uri);
   EXPECT_STREQ(ZEITGEIST_NFO_SOFTWARE, zeitgeist_subject_get_interpretation(subject));
   EXPECT_STREQ(ZEITGEIST_NFO_SOFTWARE_ITEM, zeitgeist_subject_get_manifestation(subject));
   EXPECT_STREQ("application/x-desktop", zeitgeist_subject_get_mimetype(subject));
