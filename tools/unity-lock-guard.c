@@ -26,6 +26,7 @@
 #define FALLBACK_SECONDS 20
 #define HANDOVER_SECONDS 5
 #define STARTUP_FALSE_MS 2000
+#define UNITY_NOT_THERE -2
 #define FAST_TICKS 1000
 #define FAST_TICKS_UNITY_GONE 3000
 
@@ -546,17 +547,26 @@ logind_locked_hint (Guard *g, gboolean *hint)
   return TRUE;
 }
 
-/* Unity's own answer: TRUE when it definitely says locked, FALSE when it definitely says unlocked; -1 otherwise. */
+/* Unity's own answer: TRUE when it definitely says locked, FALSE when it definitely says unlocked;
+ * UNITY_NOT_THERE when nobody owns its bus name, -1 otherwise. */
 static int
 unity_is_locked (Guard *g)
 {
+  GError *error = NULL;
   GVariant *reply = g_dbus_connection_call_sync (g->session_bus, "com.canonical.Unity", "/com/canonical/Unity/Session",
                                                  "com.canonical.Unity.Session", "IsLocked", NULL,
-                                                 G_VARIANT_TYPE ("(b)"), G_DBUS_CALL_FLAGS_NO_AUTO_START, 500, NULL, NULL);
+                                                 G_VARIANT_TYPE ("(b)"), G_DBUS_CALL_FLAGS_NO_AUTO_START, 500, NULL,
+                                                 &error);
   gboolean locked;
 
   if (!reply)
-    return -1;
+  {
+    gboolean not_there = g_error_matches (error, G_DBUS_ERROR, G_DBUS_ERROR_SERVICE_UNKNOWN) ||
+                         g_error_matches (error, G_DBUS_ERROR, G_DBUS_ERROR_NAME_HAS_NO_OWNER);
+
+    g_error_free (error);
+    return not_there ? UNITY_NOT_THERE : -1;
+  }
 
   g_variant_get (reply, "(b)", &locked);
   g_variant_unref (reply);
@@ -1236,6 +1246,13 @@ startup_check (gpointer data)
 
   /* only a definite "not locked" counts; a timeout or error is no evidence */
   locked = unity_is_locked (g);
+
+  /* the shell is just being loaded again and has not locked yet */
+  if (locked == UNITY_NOT_THERE)
+  {
+    enter_holding (g);
+    return G_SOURCE_REMOVE;
+  }
 
   if (locked == 1)
   {
