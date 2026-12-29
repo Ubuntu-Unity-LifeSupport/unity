@@ -20,7 +20,9 @@
 #ifndef UNITY_USER_AUTHENTICATOR_PAM_H
 #define UNITY_USER_AUTHENTICATOR_PAM_H
 
-#include <UnityCore/GLibSource.h>
+#include <glib.h>
+#include <functional>
+#include <memory>
 
 #include "UserAuthenticator.h"
 
@@ -38,6 +40,7 @@ class UserAuthenticatorPam : public UserAuthenticator
 {
 public:
   UserAuthenticatorPam() = default;
+  ~UserAuthenticatorPam();
   bool AuthenticateStart(std::string const& username, AuthenticateEndCallback const&) override;
   void AuthenticateCancel() override;
 
@@ -45,22 +48,21 @@ private:
   UserAuthenticatorPam(UserAuthenticatorPam const&) = delete;
   UserAuthenticatorPam& operator=(UserAuthenticatorPam const&) = delete;
 
+  // One authentication. The thread may outlive this object, so it only uses this.
+  struct Attempt;
+  typedef std::shared_ptr<Attempt> AttemptPtr;
+
   static gpointer AuthenticationThreadFunc(gpointer);
-  bool InitPam();
+  static bool InitPam(AttemptPtr*);
+  static void CallOwner(AttemptPtr const&, std::function<void(UserAuthenticatorPam*)> const&);
 
   static int ConversationFunction(int num_msg,
                                   const pam_message** msg,
                                   pam_response** resp,
                                   void* appdata_ptr);
 
-  std::string username_;
   AuthenticateEndCallback authenticate_cb_;
-
-  int status_ = 0;
-  bool first_prompt_ = true;
-  bool cancelled_ = false;
-  pam_handle* pam_handle_ = nullptr;
-  glib::SourceManager source_manager_;
+  AttemptPtr attempt_;
 };
 
 } // lockscreen

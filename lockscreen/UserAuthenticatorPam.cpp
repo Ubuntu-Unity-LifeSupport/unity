@@ -27,6 +27,7 @@
 
 #include <NuxCore/Logger.h>
 
+#include <atomic>
 #include <cstring>
 #include <security/pam_appl.h>
 #include <vector>
@@ -40,26 +41,56 @@ namespace
 DECLARE_LOGGER(logger, "unity.lockscreen");
 }
 
+struct UserAuthenticatorPam::Attempt
+{
+  UserAuthenticatorPam* owner = nullptr; // main thread only
+  std::string username;
+  bool check_account_type = false;
+  std::atomic<bool> running{true};
+  std::atomic<bool> cancelled{false};
+
+  // authentication thread only
+  bool first_prompt = true;
+  pam_handle* handle = nullptr;
+};
+
+UserAuthenticatorPam::~UserAuthenticatorPam()
+{
+  if (!attempt_)
+    return;
+
+  // Not waiting for the thread: PAM may block for long
+  attempt_->owner = nullptr;
+  attempt_->cancelled = true;
+}
+
 bool UserAuthenticatorPam::AuthenticateStart(std::string const& username,
                                              AuthenticateEndCallback const& authenticate_cb)
 {
-  if (pam_handle_)
+  if (attempt_ && attempt_->running)
   {
     LOG_ERROR(logger) << "Unable to start authentication because another one has already been started";
     return false;
   }
 
-  first_prompt_ = true;
-  cancelled_ = false;
-  username_ = username;
+  if (attempt_)
+    attempt_->owner = nullptr;
+
+  attempt_ = std::make_shared<Attempt>();
+  attempt_->owner = this;
+  attempt_->username = username;
+  attempt_->check_account_type = unity::Settings::Instance().pam_check_account_type();
   authenticate_cb_ = authenticate_cb;
 
   glib::Error error;
-  g_autoptr(GThread) thread = g_thread_try_new(nullptr, AuthenticationThreadFunc, this, &error);
+  auto* thread_attempt = new AttemptPtr(attempt_);
+  g_autoptr(GThread) thread = g_thread_try_new(nullptr, AuthenticationThreadFunc, thread_attempt, &error);
 
   if (!thread || error)
   {
     LOG_ERROR(logger) << "Unable to create a new thread for PAM authentication: " << error.Message();
+    attempt_->running = false;
+    delete thread_attempt;
   }
 
   return !error;
@@ -67,63 +98,84 @@ bool UserAuthenticatorPam::AuthenticateStart(std::string const& username,
 
 void UserAuthenticatorPam::AuthenticateCancel()
 {
-  if (!pam_handle_)
+  if (!attempt_ || !attempt_->running)
   {
     LOG_DEBUG(logger) << "Unable to cancel authentication because none has been started";
     return;
   }
 
   LOG_DEBUG(logger) << "Cancelling the authentication";
-  cancelled_ = true;
+  attempt_->cancelled = true;
+}
+
+// Calls the function in the main thread, if the owner is still there then.
+void UserAuthenticatorPam::CallOwner(AttemptPtr const& attempt, std::function<void(UserAuthenticatorPam*)> const& func)
+{
+  struct Call
+  {
+    AttemptPtr attempt;
+    std::function<void(UserAuthenticatorPam*)> func;
+  };
+
+  g_timeout_add_full(G_PRIORITY_DEFAULT, 0, [] (gpointer data) -> gboolean {
+    auto* call = static_cast<Call*>(data);
+
+    if (call->attempt->owner)
+      call->func(call->attempt->owner);
+
+    return G_SOURCE_REMOVE;
+  }, new Call{attempt, func}, [] (gpointer data) { delete static_cast<Call*>(data); });
 }
 
 gpointer UserAuthenticatorPam::AuthenticationThreadFunc(gpointer data)
 {
-  auto self = static_cast<UserAuthenticatorPam*>(data);
+  std::unique_ptr<AttemptPtr> attempt_ptr(static_cast<AttemptPtr*>(data));
+  auto const& attempt = *attempt_ptr;
 
-  if (!self->InitPam() || !self->pam_handle_)
+  if (!InitPam(attempt_ptr.get()) || !attempt->handle)
   {
-    self->pam_handle_ = nullptr;
-    self->source_manager_.AddTimeout(0, [self] { self->start_failed.emit(); return false; });
+    attempt->running = false;
+    CallOwner(attempt, [] (UserAuthenticatorPam* self) { self->start_failed.emit(); });
     return nullptr;
   }
 
-  self->status_ = pam_authenticate(self->pam_handle_, 0);
+  int status = pam_authenticate(attempt->handle, 0);
 
-  if (self->status_ == PAM_SUCCESS)
+  if (status == PAM_SUCCESS)
   {
-    int status2 = pam_acct_mgmt(self->pam_handle_, 0);
+    int status2 = pam_acct_mgmt(attempt->handle, 0);
 
     if (status2 == PAM_NEW_AUTHTOK_REQD)
-      status2 = pam_chauthtok(self->pam_handle_, PAM_CHANGE_EXPIRED_AUTHTOK);
+      status2 = pam_chauthtok(attempt->handle, PAM_CHANGE_EXPIRED_AUTHTOK);
 
-    if (unity::Settings::Instance().pam_check_account_type())
-      self->status_ = status2;
+    if (attempt->check_account_type)
+      status = status2;
 
-    pam_setcred(self->pam_handle_, PAM_REINITIALIZE_CRED);
+    pam_setcred(attempt->handle, PAM_REINITIALIZE_CRED);
   }
 
-  pam_end(self->pam_handle_, self->status_);
-  self->pam_handle_ = nullptr;
+  pam_end(attempt->handle, status);
+  attempt->running = false;
 
-  if (!self->cancelled_)
-    self->source_manager_.AddTimeout(0, [self] {   self->authenticate_cb_(self->status_ == PAM_SUCCESS); return false; });
+  if (!attempt->cancelled)
+    CallOwner(attempt, [status] (UserAuthenticatorPam* self) { self->authenticate_cb_(status == PAM_SUCCESS); });
 
   return nullptr;
 }
 
-bool UserAuthenticatorPam::InitPam()
+bool UserAuthenticatorPam::InitPam(AttemptPtr* attempt_ptr)
 {
+  auto& attempt = **attempt_ptr;
   pam_conv conversation;
   conversation.conv = ConversationFunction;
-  conversation.appdata_ptr = static_cast<void*>(this);
+  conversation.appdata_ptr = static_cast<void*>(attempt_ptr);
 
-  int ret = pam_start("unity", username_.c_str(),
-                      &conversation, &pam_handle_);
+  int ret = pam_start("unity", attempt.username.c_str(),
+                      &conversation, &attempt.handle);
 
   if (ret != PAM_SUCCESS)
   {
-    LOG_ERROR(logger) << "Unable to start pam: " << pam_strerror(pam_handle_, ret);
+    LOG_ERROR(logger) << "Unable to start pam: " << pam_strerror(attempt.handle, ret);
     return false;
   }
 
@@ -143,15 +195,12 @@ int UserAuthenticatorPam::ConversationFunction(int num_msg,
   if (!tmp_response)
     return PAM_CONV_ERR;
 
-  UserAuthenticatorPam* user_auth = static_cast<UserAuthenticatorPam*>(appdata_ptr);
+  auto const& attempt = *static_cast<AttemptPtr*>(appdata_ptr);
 
-  if (!user_auth->first_prompt_)
-  {
-    // Adding a timeout ensures that the signal is emitted in the main thread
-    user_auth->source_manager_.AddTimeout(0, [user_auth] { user_auth->clear_prompts.emit(); return false; });
-  }
+  if (!attempt->first_prompt)
+    CallOwner(attempt, [] (UserAuthenticatorPam* self) { self->clear_prompts.emit(); });
 
-  user_auth->first_prompt_ = false;
+  attempt->first_prompt = false;
 
   bool raise_error = false;
   int count;
@@ -166,9 +215,8 @@ int UserAuthenticatorPam::ConversationFunction(int num_msg,
         auto promise = std::make_shared<std::promise<std::string>>();
         promises.push_back(promise);
 
-        // Adding a timeout ensures that the signal is emitted in the main thread
         std::string message(msg[count]->msg);
-        user_auth->source_manager_.AddTimeout(0, [user_auth, message, promise] { user_auth->echo_on_requested.emit(message, promise); return false; });
+        CallOwner(attempt, [message, promise] (UserAuthenticatorPam* self) { self->echo_on_requested.emit(message, promise); });
         break;
       }
       case PAM_PROMPT_ECHO_OFF:
@@ -176,23 +224,20 @@ int UserAuthenticatorPam::ConversationFunction(int num_msg,
         auto promise = std::make_shared<std::promise<std::string>>();
         promises.push_back(promise);
 
-        // Adding a timeout ensures that the signal is emitted in the main thread
         std::string message(msg[count]->msg);
-        user_auth->source_manager_.AddTimeout(0, [user_auth, message, promise] { user_auth->echo_off_requested.emit(message, promise); return false; });
+        CallOwner(attempt, [message, promise] (UserAuthenticatorPam* self) { self->echo_off_requested.emit(message, promise); });
         break;
       }
       case PAM_TEXT_INFO:
       {
-        // Adding a timeout ensures that the signal is emitted in the main thread
         std::string message(msg[count]->msg);
-        user_auth->source_manager_.AddTimeout(0, [user_auth, message] { user_auth->message_requested.emit(message); return false; });
+        CallOwner(attempt, [message] (UserAuthenticatorPam* self) { self->message_requested.emit(message); });
         break;
       }
       default:
       {
-        // Adding a timeout ensures that the signal is emitted in the main thread
         std::string message(msg[count]->msg);
-        user_auth->source_manager_.AddTimeout(0, [user_auth, message] { user_auth->error_requested.emit(message); return false; });
+        CallOwner(attempt, [message] (UserAuthenticatorPam* self) { self->error_requested.emit(message); });
       }
     }
   }
@@ -212,9 +257,9 @@ int UserAuthenticatorPam::ConversationFunction(int num_msg,
         status = future.wait_for(std::chrono::seconds(1));
         if (status == std::future_status::ready)
           resp_item->resp = strdup(future.get().c_str());
-    } while (status != std::future_status::ready && !user_auth->cancelled_);
+    } while (status != std::future_status::ready && !attempt->cancelled);
 
-    if (!resp_item->resp || user_auth->cancelled_)
+    if (!resp_item->resp || attempt->cancelled)
     {
       raise_error = true;
       break;
