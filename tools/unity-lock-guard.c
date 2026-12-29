@@ -3,7 +3,7 @@
  *
  * Started by Unity (unity-lock-guard@<session id>.service) once its lockscreen is locked. While ARMED it holds
  * only a passive grab of the pointer buttons on the root window and waits for compiz to lose the _NET_WM_CM_S0
- * selection. Then it grabs keyboard and pointer, maps a
+ * selection, or for Unity to go away while compiz stays. Then it grabs keyboard and pointer, maps a
  * black cover window on top (HOLDING) and keeps them until the restarted Unity asks for them (RequestHandOver)
  * and reports itself locked, or until an authenticated unlock (logind's Unlock signal for this session). After
  * 20 s without a hand-over it asks LightDM to lock the session (FALLBACK) and keeps holding.
@@ -26,6 +26,8 @@
 #define FALLBACK_SECONDS 20
 #define HANDOVER_SECONDS 5
 #define STARTUP_FALSE_MS 2000
+#define FAST_TICKS 1000
+#define FAST_TICKS_UNITY_GONE 3000
 
 typedef enum { STATE_ARMED, STATE_HOLDING, STATE_HANDOVER } GuardState;
 
@@ -36,6 +38,7 @@ typedef struct
   GDBusConnection *system_bus;
   char *session_path;
   guint unlock_sub;
+  guint unity_sub;
   guint props_sub;
   guint name_id;
   guint object_id;
@@ -44,6 +47,8 @@ typedef struct
   Window root;
   Window cover;
   Atom cm_atom;
+  Atom supported_atom;
+  Atom unity_atom;
   int xfixes_event_base;
 
   GuardState state;
@@ -59,6 +64,9 @@ typedef struct
   guint startup_timer;
   guint kill_timer;
   gint64 startup_false_since;
+  gboolean gone_at_start;
+  guint locked_serial;
+  guint locked_asked;
 
   gboolean root_grab;
   pid_t alive_pid;
@@ -138,6 +146,28 @@ kill_retained (Display *dpy)
 }
 
 static void release_root_grab (Guard *g);
+
+/* Unity's mark in _NET_SUPPORTED: there while the shell is loaded, taken out before anything of it is destroyed. */
+static gboolean
+unity_present (Guard *g)
+{
+  Atom type;
+  int format;
+  unsigned long n = 0, left;
+  unsigned char *data = NULL;
+  gboolean present = FALSE;
+
+  if (XGetWindowProperty (g->dpy, g->root, g->supported_atom, 0, 1024, False, XA_ATOM, &type, &format, &n, &left,
+                          &data) == Success && type == XA_ATOM && format == 32)
+  {
+    for (unsigned long i = 0; i < n && !present; i++)
+      present = ((Atom *) data)[i] == g->unity_atom;
+  }
+
+  if (data)
+    XFree (data);
+  return present;
+}
 
 static void
 quit (Guard *g, const char *why)
@@ -464,7 +494,7 @@ on_grab_timer (gpointer data)
     return G_SOURCE_REMOVE;
   }
 
-  /* 1 ms retries for the first second, then every 50 ms for as long as nobody took over */
+  /* 1 ms retries for the first seconds, then every 50 ms for as long as nobody took over */
   if (g->grab_fast_ticks > 0 && --g->grab_fast_ticks == 0)
   {
     g->grab_timer = g_timeout_add (50, on_grab_timer, g);
@@ -486,7 +516,7 @@ start_grabbing (Guard *g)
     return;
   }
 
-  g->grab_fast_ticks = 1000;
+  g->grab_fast_ticks = FAST_TICKS;
   g->grab_timer = g_timeout_add (1, on_grab_timer, g);
 }
 
@@ -661,6 +691,66 @@ on_fallback_timer (gpointer data)
   return G_SOURCE_REMOVE;
 }
 
+static void on_unity_gone (Guard *g, const char *how);
+
+typedef struct
+{
+  Guard *g;
+  guint serial;
+} LockedQuestion;
+
+static void
+on_unity_locked_answer (GObject *source, GAsyncResult *res, gpointer data)
+{
+  LockedQuestion *question = data;
+  Guard *g = question->g;
+  guint serial = question->serial;
+  GVariant *reply = g_dbus_connection_call_finish (G_DBUS_CONNECTION (source), res, NULL);
+  gboolean locked = FALSE;
+
+  g_free (question);
+
+  if (reply)
+  {
+    g_variant_get (reply, "(b)", &locked);
+    g_variant_unref (reply);
+  }
+
+  if (g->locked_asked == serial)
+    g->locked_asked = 0;
+
+  /* only the Unity of this hand-over counts, not one that went away since it was asked */
+  if (!locked || g->state != STATE_HANDOVER || serial != g->locked_serial)
+    return;
+
+  if (!unity_present (g))
+  {
+    on_unity_gone (g, "after its answer");
+    return;
+  }
+
+  g_message ("hand-over complete: Unity is locked");
+  release_all (g);
+  quit (g, "handed over");
+}
+
+/* One question at a time for each hand-over; a starting shell can take long to answer. */
+static void
+ask_unity_locked (Guard *g)
+{
+  LockedQuestion *question;
+
+  if (g->locked_asked == g->locked_serial)
+    return;
+
+  question = g_new (LockedQuestion, 1);
+  question->g = g;
+  question->serial = g->locked_asked = g->locked_serial;
+  g_dbus_connection_call (g->session_bus, "com.canonical.Unity", "/com/canonical/Unity/Session",
+                          "com.canonical.Unity.Session", "IsLocked", NULL, G_VARIANT_TYPE ("(b)"),
+                          G_DBUS_CALL_FLAGS_NO_AUTO_START, 500, NULL, on_unity_locked_answer, question);
+}
+
 /* Polling while the cover is up and the grab is not ours, and during the hand-over (100 ms, the only polling). */
 
 static gboolean
@@ -670,18 +760,12 @@ on_poll_timer (gpointer data)
 
   if (g->state == STATE_HANDOVER)
   {
-    if (unity_is_locked (g) == 1)
-    {
-      g_message ("hand-over complete: Unity is locked");
-      release_all (g);
-      quit (g, "handed over");
-      g->poll_timer = 0;
-      return G_SOURCE_REMOVE;
-    }
+    ask_unity_locked (g);
     return G_SOURCE_CONTINUE;
   }
 
-  if (g->state == STATE_HOLDING && !g->grabbed && g->grab_fast_ticks == 0 && unity_healthy_and_locked (g))
+  if (g->state == STATE_HOLDING && !g->grabbed && g->grab_fast_ticks == 0 && unity_present (g) &&
+      unity_healthy_and_locked (g))
   {
     g_message ("Unity is locked under the session's compiz and holds the grab: back to ARMED");
     enter_armed (g);
@@ -703,6 +787,7 @@ on_handover_timeout (gpointer data)
     return G_SOURCE_REMOVE;
 
   g_message ("hand-over: Unity not locked within %d s", HANDOVER_SECONDS);
+  g->locked_serial++;
   set_state (g, STATE_HOLDING);
   start_grabbing (g);
   if (!g->fallback_done)
@@ -786,6 +871,51 @@ enter_holding (Guard *g)
                           G_VARIANT_TYPE ("(v)"), G_DBUS_CALL_FLAGS_NONE, 2000, NULL, on_entry_locked_hint, g);
 }
 
+/* Unity went away while compiz stays: its lockscreen goes with it. */
+static void
+on_unity_gone (Guard *g, const char *how)
+{
+  /* not decided yet whether there is anything to guard: startup_check decides, but must know */
+  if (g->startup_timer)
+  {
+    g->gone_at_start = TRUE;
+    return;
+  }
+
+  g_message ("Unity went away (%s) in state %s", how, state_name (g->state));
+  g->handed_to_pid = 0;
+  g->locked_serial++;
+
+  if (g->state == STATE_HOLDING)
+  {
+    if (g->grabbed)
+      return;
+
+    clear_source (&g->grab_timer);
+    start_grabbing (g);
+  }
+  else
+  {
+    g->fallback_done = FALSE;
+    enter_holding (g);
+  }
+
+  if (!g->grabbed)
+    g->grab_fast_ticks = FAST_TICKS_UNITY_GONE;
+}
+
+static void
+on_unity_owner_changed (GDBusConnection *conn, const char *sender, const char *path, const char *iface,
+                        const char *signal, GVariant *params, gpointer data)
+{
+  const char *new_owner;
+
+  g_variant_get (params, "(&s&s&s)", NULL, NULL, &new_owner);
+
+  if (!*new_owner)
+    on_unity_gone (data, "bus name");
+}
+
 /* X events */
 
 static void handle_x_event (Guard *g, XEvent *ev);
@@ -860,6 +990,24 @@ handle_x_event (Guard *g, XEvent *ev)
       g_message ("compiz lost %s", "_NET_WM_CM_S0");
       g->handed_to_pid = 0;
       enter_holding (g);
+    }
+    return;
+  }
+
+  if (ev->type == PropertyNotify)
+  {
+    if (ev->xproperty.atom == g->supported_atom && !unity_present (g))
+      on_unity_gone (g, "window property");
+    return;
+  }
+
+  /* the window that held the keyboard may just have gone */
+  if ((ev->type == UnmapNotify || ev->type == DestroyNotify) && g->state == STATE_HOLDING && !g->grabbed)
+  {
+    if (try_grab (g))
+    {
+      clear_source (&g->grab_timer);
+      took_grab (g, " (window gone)");
     }
     return;
   }
@@ -991,6 +1139,7 @@ method_call (GDBusConnection *conn, const char *sender, const char *path, const 
 
     g_message ("hand-over to pid %d", (int) pid);
     g->handed_to_pid = pid;
+    g->locked_serial++;
     clear_source (&g->grab_timer);
     clear_source (&g->fallback_timer);
     raise_cover (g);
@@ -1079,7 +1228,7 @@ startup_check (gpointer data)
     return G_SOURCE_REMOVE;
   }
 
-  if (selection_owner_pid (g) == 0)
+  if (selection_owner_pid (g) == 0 || g->gone_at_start || !unity_present (g))
   {
     enter_holding (g);
     return G_SOURCE_REMOVE;
@@ -1412,6 +1561,8 @@ main (int argc, char **argv)
   scr = DefaultScreen (g->dpy);
   g->root = RootWindow (g->dpy, scr);
   g->cm_atom = XInternAtom (g->dpy, "_NET_WM_CM_S0", False);
+  g->supported_atom = XInternAtom (g->dpy, "_NET_SUPPORTED", False);
+  g->unity_atom = XInternAtom (g->dpy, "_UNITY_SHELL", False);
 
   attrs.override_redirect = True;
   attrs.background_pixel = BlackPixel (g->dpy, scr);
@@ -1423,7 +1574,7 @@ main (int argc, char **argv)
   XFixesSelectSelectionInput (g->dpy, g->root, g->cm_atom,
                               XFixesSetSelectionOwnerNotifyMask | XFixesSelectionWindowDestroyNotifyMask |
                               XFixesSelectionClientCloseNotifyMask);
-  XSelectInput (g->dpy, g->root, SubstructureNotifyMask);
+  XSelectInput (g->dpy, g->root, SubstructureNotifyMask | PropertyChangeMask);
   XFlush (g->dpy);
   add_x_source (g);
 
@@ -1435,6 +1586,10 @@ main (int argc, char **argv)
                                                      "org.freedesktop.DBus.Properties", "PropertiesChanged",
                                                      g->session_path, "org.freedesktop.login1.Session",
                                                      G_DBUS_SIGNAL_FLAGS_NONE, on_logind_props, g, NULL);
+
+  g->unity_sub = g_dbus_connection_signal_subscribe (g->session_bus, "org.freedesktop.DBus", "org.freedesktop.DBus",
+                                                     "NameOwnerChanged", "/org/freedesktop/DBus", "com.canonical.Unity",
+                                                     G_DBUS_SIGNAL_FLAGS_NONE, on_unity_owner_changed, g, NULL);
 
   info = g_dbus_node_info_new_for_xml (introspection_xml, NULL);
   g->object_id = g_dbus_connection_register_object (g->session_bus, GUARD_PATH, info->interfaces[0], &vtable, g,

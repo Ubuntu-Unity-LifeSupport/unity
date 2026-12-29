@@ -526,6 +526,9 @@ UnityScreen::~UnityScreen()
 
   screen->addSupportedAtomsSetEnabled(this, false);
   screen->updateSupportedWmHints();
+
+  // unity-lock-guard waits for this: it has to reach the X server before our windows go away.
+  XFlush(screen->dpy());
 }
 
 void UnityScreen::InitAltTabNextWindow()
