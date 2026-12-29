@@ -134,6 +134,7 @@ Controller::Controller(DBusManager::Ptr const& dbus_manager,
   , forward_lock_on_other_(false)
   , lock_forwarded_(false)
   , takeover_lock_pending_(false)
+  , lock_taken_over_(false)
   , shield_focus_armed_(false)
   , shield_focus_capped_(false)
   , shield_focus_reasserts_(0)
@@ -183,6 +184,7 @@ Controller::Controller(DBusManager::Ptr const& dbus_manager,
   session_manager_->prompt_lock_requested.connect(sigc::bind(sigc::mem_fun(this, &Controller::OnLockRequested), true));
   session_manager_->unlock_requested.connect(sigc::mem_fun(this, &Controller::OnUnlockRequested));
   session_manager_->locked.connect([this] {
+    lock_taken_over_ = lock_taken_over_ || takeover_lock_pending_;
     takeover_lock_pending_ = false;
     takeover_grab_timeout_.reset();
     StartLockGuard();
@@ -1135,6 +1137,7 @@ void Controller::OnUnlockRequested()
 {
   OnSessionUnlocked("unlock");
   takeover_lock_pending_ = false;
+  lock_taken_over_ = false;
   takeover_grab_timeout_.reset();
   StopLockGuard();
   pending_prompt_lock_ = false;
@@ -1172,6 +1175,9 @@ void Controller::StartLockGuard()
   if (test_mode_ || IsDelegating())
     return;
 
+  // The guard that covered a reload of Unity goes on; only a new lock gets a new one.
+  const char* method = lock_taken_over_ ? "StartUnit" : "RestartUnit";
+
   // The same session Unity follows: XDG_SESSION_ID, else the user's display session (unity7.service has no
   // XDG_SESSION_ID).
   const char* session = g_getenv("XDG_SESSION_ID");
@@ -1179,13 +1185,13 @@ void Controller::StartLockGuard()
   if (session && *session)
   {
     lock_guard_unit_ = LockGuardUnit(session);
-    CallSystemdUser("RestartUnit", lock_guard_unit_);
+    CallSystemdUser(method, lock_guard_unit_);
     return;
   }
 
   auto proxy = std::make_shared<glib::DBusProxy>("org.freedesktop.login1", "/org/freedesktop/login1/user/self",
                                                  "org.freedesktop.login1.User", G_BUS_TYPE_SYSTEM);
-  proxy->GetProperty("Display", [this, proxy] (GVariant* variant) {
+  proxy->GetProperty("Display", [this, proxy, method] (GVariant* variant) {
     if (!variant || g_variant_n_children(variant) < 2 || !session_manager_->is_locked())
       return;
 
@@ -1193,14 +1199,14 @@ void Controller::StartLockGuard()
     lock_guard_unit_ = LockGuardUnit(id.GetString());
 
     if (!lock_guard_unit_.empty())
-      CallSystemdUser("RestartUnit", lock_guard_unit_);
+      CallSystemdUser(method, lock_guard_unit_);
   }, lock_guard_cancellable_);
 }
 
 // Called on an authenticated unlock only.
 void Controller::StopLockGuard()
 {
-  if (test_mode_ || lock_guard_unit_.empty())
+  if (test_mode_)
     return;
 
   auto const unit = lock_guard_unit_;
@@ -1219,7 +1225,8 @@ void Controller::StopLockGuard()
     if (reply)
       g_variant_unref(reply);
 
-    CallSystemdUser("StopUnit", *unit);
+    if (!unit->empty())
+      CallSystemdUser("StopUnit", *unit);
   }, new std::string(unit));
   g_object_unref(bus);
 }

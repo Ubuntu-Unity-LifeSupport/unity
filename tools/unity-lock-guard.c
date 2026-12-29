@@ -5,8 +5,8 @@
  * only a passive grab of the pointer buttons on the root window and waits for compiz to lose the _NET_WM_CM_S0
  * selection, or for Unity to go away while compiz stays. Then it grabs keyboard and pointer, maps a
  * black cover window on top (HOLDING) and keeps them until the restarted Unity asks for them (RequestHandOver)
- * and reports itself locked, or until an authenticated unlock (logind's Unlock signal for this session). After
- * 20 s without a hand-over it asks LightDM to lock the session (FALLBACK) and keeps holding.
+ * and reports itself locked (then it is ARMED again), or until an authenticated unlock (logind's Unlock signal for
+ * this session). After 20 s without a hand-over it asks LightDM to lock the session (FALLBACK) and keeps holding.
  */
 
 #include <gio/gio.h>
@@ -88,6 +88,7 @@ static const char introspection_xml[] =
 
 static void enter_holding (Guard *g);
 static void enter_armed (Guard *g);
+static void check_locked_hint (Guard *g);
 
 static const char *
 state_name (GuardState state)
@@ -740,8 +741,10 @@ on_unity_locked_answer (GObject *source, GAsyncResult *res, gpointer data)
   }
 
   g_message ("hand-over complete: Unity is locked");
-  release_all (g);
-  quit (g, "handed over");
+  clear_source (&g->poll_timer);
+  enter_armed (g);
+  kill_retained (g->dpy);
+  check_locked_hint (g);
 }
 
 /* One question at a time for each hand-over; a starting shell can take long to answer. */
@@ -832,7 +835,7 @@ on_kill_timer (gpointer data)
 }
 
 static void
-on_entry_locked_hint (GObject *source, GAsyncResult *res, gpointer data)
+on_locked_hint (GObject *source, GAsyncResult *res, gpointer data)
 {
   Guard *g = data;
   GVariant *reply = g_dbus_connection_call_finish (G_DBUS_CONNECTION (source), res, NULL);
@@ -843,15 +846,24 @@ on_entry_locked_hint (GObject *source, GAsyncResult *res, gpointer data)
 
   g_variant_get (reply, "(v)", &value);
 
-  /* entry-only check: a session that is not locked has nothing to guard */
-  if (!g_variant_get_boolean (value) && g->state == STATE_HOLDING)
+  /* a session that is not locked has nothing to guard */
+  if (!g_variant_get_boolean (value) && g->state != STATE_HANDOVER)
   {
     release_all (g);
-    quit (g, "LockedHint is no at HOLDING entry");
+    quit (g, "LockedHint is no");
   }
 
   g_variant_unref (value);
   g_variant_unref (reply);
+}
+
+/* Once on entering HOLDING and once after a hand-over. */
+static void
+check_locked_hint (Guard *g)
+{
+  g_dbus_connection_call (g->system_bus, "org.freedesktop.login1", g->session_path, "org.freedesktop.DBus.Properties",
+                          "Get", g_variant_new ("(ss)", "org.freedesktop.login1.Session", "LockedHint"),
+                          G_VARIANT_TYPE ("(v)"), G_DBUS_CALL_FLAGS_NONE, 2000, NULL, on_locked_hint, g);
 }
 
 static void
@@ -876,9 +888,7 @@ enter_holding (Guard *g)
   if (!g->poll_timer)
     g->poll_timer = g_timeout_add (100, on_poll_timer, g);
 
-  g_dbus_connection_call (g->system_bus, "org.freedesktop.login1", g->session_path, "org.freedesktop.DBus.Properties",
-                          "Get", g_variant_new ("(ss)", "org.freedesktop.login1.Session", "LockedHint"),
-                          G_VARIANT_TYPE ("(v)"), G_DBUS_CALL_FLAGS_NONE, 2000, NULL, on_entry_locked_hint, g);
+  check_locked_hint (g);
 }
 
 /* Unity went away while compiz stays: its lockscreen goes with it. */

@@ -167,6 +167,7 @@ private:
   bool forward_lock_on_other_;
   bool lock_forwarded_;
   bool takeover_lock_pending_;
+  bool lock_taken_over_;
   bool shield_focus_armed_;
   bool shield_focus_capped_;
   unsigned shield_focus_reasserts_;
