@@ -206,6 +206,7 @@ int main(int argc, char *argv[])
   if (g_strcmp0 (current_profile, profile) == 0)
     {
       g_print("We're already using profile '%s', no need to switch\n", profile);
+      g_settings_sync ();
       return 0;
     }
 
@@ -219,10 +220,6 @@ int main(int argc, char *argv[])
 
   g_print ("Switched to profile '%s' (for environment '%s')\n",
            profile, g_getenv (COMPIZ_CONFIG_PROFILE_ENV));
-
-  /* This is for printing debug informations */
-  context = ccsContextNew (0, &ccsDefaultInterfaceTable);
-  ccsFreeContext (context);
 
   return 0;
 }

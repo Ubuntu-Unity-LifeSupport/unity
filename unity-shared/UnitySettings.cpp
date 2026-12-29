@@ -130,7 +130,11 @@ public:
       em_converters_.emplace_back(std::make_shared<EMConverter>());
 
     signals_.Add<void, GSettings*, const gchar*>(compiz_settings_, "changed::" + COMPIZ_PROFILE, [this] (GSettings*, const gchar *) {
-      parent_->low_gfx = (GetCurrentCompizProfile() == CCS_PROFILE_LOWGFX);
+      // Other names, such as "Default", also pass by while a program opens compiz' settings.
+      auto const& profile = GetCurrentCompizProfile();
+
+      if (profile == CCS_PROFILE_DEFAULT || profile == CCS_PROFILE_LOWGFX)
+        parent_->low_gfx = (profile == CCS_PROFILE_LOWGFX);
     });
 
     signals_.Add<void, GSettings*, const gchar*>(usettings_, "changed::" + LOWGFX, [this] (GSettings*, const gchar *) {

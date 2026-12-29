@@ -88,6 +88,30 @@ TEST_F(TestUnitySettings, GetDesktopType)
   EXPECT_EQ(unity_settings->desktop_type(), unity::DesktopType::UBUNTUKYLIN);
 }
 
+TEST_F(TestUnitySettings, LowGfxFollowsOnlyUnityProfiles)
+{
+  unity::glib::Object<GSettings> compiz_settings(g_settings_new("org.compiz"));
+  g_settings_set_string(compiz_settings, "current-profile", "unity-lowgfx");
+  ASSERT_TRUE(unity_settings->low_gfx());
+
+  int changes = 0;
+  unity_settings->low_gfx.changed.connect([&changes] (bool) { ++changes; });
+
+  g_settings_set_string(compiz_settings, "current-profile", "Default");
+  EXPECT_TRUE(unity_settings->low_gfx());
+  EXPECT_EQ(changes, 0);
+
+  g_settings_set_string(compiz_settings, "current-profile", "unity");
+  EXPECT_FALSE(unity_settings->low_gfx());
+  EXPECT_EQ(changes, 1);
+
+  g_settings_set_string(compiz_settings, "current-profile", "Default");
+  EXPECT_FALSE(unity_settings->low_gfx());
+  EXPECT_EQ(changes, 1);
+
+  g_settings_reset(compiz_settings, "current-profile");
+}
+
 TEST_F(TestUnitySettings, FormFactorChangedSignal_Extern)
 {
   EXPECT_CALL(sig_receiver, FormFactorChanged(unity::FormFactor::NETBOOK));
