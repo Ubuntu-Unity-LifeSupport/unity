@@ -1194,7 +1194,7 @@ void Controller::StartLockGuard()
 
     if (!lock_guard_unit_.empty())
       CallSystemdUser("RestartUnit", lock_guard_unit_);
-  });
+  }, lock_guard_cancellable_);
 }
 
 // Called on an authenticated unlock only.

@@ -174,6 +174,7 @@ private:
   std::vector<Window> hidden_shield_windows_;
   gint64 last_hand_over_request_;
   std::string lock_guard_unit_;
+  glib::Cancellable lock_guard_cancellable_;
 
   glib::DBusProxy::Ptr owner_proxy_;
 
