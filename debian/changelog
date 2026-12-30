@@ -1,3 +1,21 @@
+unity (7.7.1+26.04.20260306-0ubuntu3+unity32) resolute; urgency=medium
+
+  * A window's title bar no longer keeps remains of the old picture when its
+    menus are replaced or change places with the title. Patches by c4pp4
+    (UNITY-20261223-003).
+  * Programs that Unity starts over D-Bus, such as Mines or Sudoku, now count
+    as used: "Recently used" in the Dash and the order of search results take
+    them into account (UNITY-20261223-003).
+  * lock-guard: follow Unity's shell as well as compiz
+    (UNITY-20261229-004).
+  * lockscreen: compiz no longer crashes when the shell is loaded again
+    during a password check (UNITY-20261229-004).
+  * The low graphics switch in the Appearance settings no longer ends in the
+    wrong profile at times: Unity started a second switch against the first
+    (UNITY-20261229-006).
+
+ -- Ubuntu Unity Life Support <mihail.rozshko@gmail.com>  Wed, 30 Dec 2026 01:41:53 +0000
+
 unity (7.7.1+26.04.20260306-0ubuntu3+unity31) resolute; urgency=medium
 
   * unityshell: after the desktop shell restarts or crashes, windows that
