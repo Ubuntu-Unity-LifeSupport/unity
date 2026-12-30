@@ -56,13 +56,14 @@ unity_lock_lost() {
   session=$(loginctl show-user "$(id -un)" -p Display --value 2>/dev/null) || return 0
   [ -n "$session" ] || return 0
   hint=$(loginctl show-session "$session" -p LockedHint --value 2>/dev/null) || return 0
-  [ "$hint" = no ] && return 1
+  [ "$hint" = no ] && session_open=true && return 1
   lock_guard_covers "$session" && return 1
   ! gdbus call --session -d org.freedesktop.DBus -o /org/freedesktop/DBus \
       -m org.freedesktop.DBus.NameHasOwner org.gnome.ScreenSaver 2>/dev/null | grep -q true
 }
 
 cached=
+session_open=
 if unity_lock_lost; then
   # Keep the previous behaviour (UNITY-20261201-010).
   if ! /usr/lib/nux/unity_support_test -p; then
@@ -118,5 +119,15 @@ dbus-update-activation-environment $update_env_args --verbose COMPIZ_CONFIG_PROF
 dbus-update-activation-environment $update_env_args --verbose UNITY_HAS_3D_SUPPORT
 dbus-update-activation-environment $update_env_args --verbose UNITY_DEFAULT_PROFILE
 
-@UNITY_LIBDIR@/compiz-config-profile-setter $settings_profile
-@UNITY_LIBDIR@/unity-active-plugins-safety-check
+# A failure here must not keep the shell from starting; as before while the
+# session is locked or its state is not known.
+run_tool() {
+  if [ -z "$session_open" ]; then
+    "$@"
+    return
+  fi
+  "$@" || { echo "$1 failed ($?), trying again" >&2; "$@"; } || echo "$1 failed ($?), going on" >&2
+}
+
+run_tool @UNITY_LIBDIR@/compiz-config-profile-setter $settings_profile
+run_tool @UNITY_LIBDIR@/unity-active-plugins-safety-check
