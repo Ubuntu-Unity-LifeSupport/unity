@@ -803,6 +803,7 @@ on_handover_timeout (gpointer data)
   g->locked_serial++;
   set_state (g, STATE_HOLDING);
   start_grabbing (g);
+  check_locked_hint (g);
   if (!g->fallback_done)
     on_fallback_timer (g);
   return G_SOURCE_REMOVE;
