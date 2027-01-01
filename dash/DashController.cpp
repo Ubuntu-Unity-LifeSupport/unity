@@ -28,6 +28,7 @@
 #include "unity-shared/AnimationUtils.h"
 #include "unity-shared/DashStyle.h"
 #include "unity-shared/PanelStyle.h"
+#include "unity-shared/SecondClickShield.h"
 #include "unity-shared/UBusMessages.h"
 #include "unity-shared/UnitySettings.h"
 #include "unity-shared/UScreen.h"
@@ -345,6 +346,7 @@ bool Controller::ShowDash()
   }
 
   screen_ungrabbed_slot_->disconnect();
+  SecondClickShield::Default().Remove();
   wm.SaveInputFocus();
 
   EnsureDash();
@@ -398,6 +400,7 @@ void Controller::HideDash()
   view_->AboutToHide();
 
   window_->CaptureMouseDownAnyWhereElse(false);
+  SecondClickShield::Default().Raise();
   window_->EnableInputWindow(false, dash::window_title, true, false);
   visible_ = false;
 

@@ -27,6 +27,7 @@
 #include "unity-shared/WindowManager.h"
 #include "unity-shared/PanelStyle.h"
 #include "unity-shared/ThemeSettings.h"
+#include "unity-shared/SecondClickShield.h"
 #include "unity-shared/UBusMessages.h"
 #include "unity-shared/UnitySettings.h"
 #include "unity-shared/UScreen.h"
@@ -356,6 +357,7 @@ void Controller::ShowHud()
     return;
   }
 
+  SecondClickShield::Default().Remove();
   unsigned int ideal_monitor = GetIdealMonitor();
 
   if (ideal_monitor != monitor_index_)
@@ -433,6 +435,7 @@ void Controller::HideHud()
   view_->AboutToHide();
   view_->ShowEmbeddedIcon(false);
   window_->CaptureMouseDownAnyWhereElse(false);
+  SecondClickShield::Default().Raise();
   window_->EnableInputWindow(false, "Hud", true, false);
   visible_ = false;
 

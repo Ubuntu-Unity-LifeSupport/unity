@@ -51,6 +51,7 @@ set (UNITY_SHARED_SOURCES
      OverlayRenderer.cpp
      OverlayScrollView.cpp
      OverlayWindowButtons.cpp
+     SecondClickShield.cpp
      PanelStyle.cpp
      PlacesVScrollBar.cpp
      PlacesOverlayVScrollBar.cpp

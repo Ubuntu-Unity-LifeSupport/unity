@@ -76,6 +76,7 @@
 #include <core/atoms.h>
 
 #include "a11y/unitya11y.h"
+#include "SecondClickShield.h"
 #include "UBusMessages.h"
 #include "UBusWrapper.h"
 #include "UScreen.h"
@@ -513,6 +514,10 @@ UnityScreen::UnityScreen(CompScreen* screen)
 
 UnityScreen::~UnityScreen()
 {
+  if (auto* nux_dpy = nux::GetGraphicsDisplay())
+    nux_dpy->RemoveEventFilter(this);
+
+  SecondClickShield::Default().Destroy();
   notify_uninit();
 
   unity_a11y_finalize();
@@ -1869,11 +1874,30 @@ void UnityScreen::addSupportedAtoms(std::vector<Atom>& atoms)
   deco_manager_->AddSupportedAtoms(atoms);
 }
 
+// Sees the events of compiz' connection to the X server and those of nux' own, to which the overlays' windows belong:
+// compiz gets a press on an overlay only while that is not the active window, and then on the frame it has put around it.
+bool UnityScreen::HandleSecondClick(XEvent const& event)
+{
+  auto is_pressed = [&event] (nux::BaseWindow* window) {
+    Window xid = window->GetInputWindowId();
+    CompWindow* w = ::screen->findWindow(xid);
+    return event.xbutton.window == xid || (w && w->frame() && event.xbutton.window == w->frame());
+  };
+  bool on_overlay = event.type == ButtonPress &&
+                    ((dash_controller_->IsVisible() && is_pressed(dash_controller_->window())) ||
+                     (hud_controller_->IsVisible() && is_pressed(hud_controller_->window())));
+
+  return SecondClickShield::Default().HandleEvent(event, on_overlay);
+}
+
 /* handle X Events */
 void UnityScreen::handleEvent(XEvent* event)
 {
   bool skip_other_plugins = false;
   PluginAdapter& wm = PluginAdapter::Default();
+
+  if (HandleSecondClick(*event))
+    return;
 
   if (deco_manager_->HandleEventBefore(event))
     return;
@@ -4149,6 +4173,7 @@ void UnityScreen::OnLockScreenRequested()
 
 void UnityScreen::OnScreenLocked()
 {
+  SecondClickShield::Default().Remove();
   SaveLockStamp(true);
 
   for (auto& option : getOptions())
@@ -4524,6 +4549,9 @@ void UnityScreen::InitUnityComponents()
 
   /* Setup Hud */
   hud_controller_ = std::make_shared<hud::Controller>();
+  nux::GetGraphicsDisplay()->AddEventFilter({[] (XEvent event, void* data) {
+    return static_cast<UnityScreen*>(data)->HandleSecondClick(event);
+  }, this});
   auto hide_mode = (unity::launcher::LauncherHideMode) optionGetLauncherHideMode();
   hud_controller_->launcher_locked_out = (hide_mode == unity::launcher::LauncherHideMode::LAUNCHER_HIDE_NEVER);
   hud_controller_->multiple_launchers = (optionGetNumLaunchers() == 0);

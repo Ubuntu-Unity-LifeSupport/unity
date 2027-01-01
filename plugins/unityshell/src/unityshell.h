@@ -174,6 +174,7 @@ protected:
 private:
   void KeepLockScreenOnTop(Window window);
   void CheckLockScreenStacking(XEvent const& event);
+  bool HandleSecondClick(XEvent const&);
   bool IsLockScreenShieldEvent(XEvent const& event) const;
   void ArmLockScreenRestackTimer();
   bool lockscreen_menu_was_open_ = false;

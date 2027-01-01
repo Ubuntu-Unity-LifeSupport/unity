@@ -26,6 +26,8 @@
 #include "WindowButtons.h"
 #include "WindowButtonPriv.h"
 
+#include "unity-shared/DecorationStyle.h"
+#include "unity-shared/SecondClickShield.h"
 #include "unity-shared/UBusMessages.h"
 #include "unity-shared/UnitySettings.h"
 #include "unity-shared/WindowManager.h"
@@ -375,8 +377,13 @@ void WindowButtons::OnCloseClicked(nux::Button *button)
   if (!win_button->enabled())
     return;
 
+  // Shared by all the objects of this class: another one than this may have closed the overlay.
+  static Time overlay_closed = 0;
+
   if (win_button->overlay_mode())
   {
+    // The release: a long first press must not use up the time for the second one.
+    overlay_closed = nux::GetGraphicsDisplay()->GetCurrentEvent().x11_timestamp;
     auto& wm = WindowManager::Default();
 
     if (wm.IsScaleActive())
@@ -386,6 +393,12 @@ void WindowButtons::OnCloseClicked(nux::Button *button)
   }
   else
   {
+    // The second click of a double click that has closed the overlay
+    Time press = SecondClickShield::Default().LastPressTime();
+
+    if (overlay_closed && SecondClickShield::TimeLeft(overlay_closed, press, decoration::Style::Get()->DoubleClickMaxTimeDelta()))
+      return;
+
     WindowManager::Default().Close(controlled_window());
   }
 
