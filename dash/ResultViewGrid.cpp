@@ -212,8 +212,11 @@ void ResultViewGrid::Activate(LocalResult const& local_result, int index, Result
 
   if (type == ActivateType::PREVIEW)
   {
-    if (GetLocalResultActivateType(local_result) != type)
-      type = ActivateType::DIRECT;
+    // Nothing shows previews any more, so don't ask the scope for one.
+    if (GetLocalResultActivateType(local_result) == type)
+      return;
+
+    type = ActivateType::DIRECT;
   }
 
   active_index_ = index;

@@ -64,6 +64,23 @@ public:
 };
 
 
+TEST_F(TestResultViewGrid, PreviewIsNotAskedFor)
+{
+  std::vector<dash::ResultView::ActivateType> activated;
+  view->ResultActivated.connect([&activated] (dash::LocalResult const&, dash::ResultView::ActivateType type, GVariant*) {
+    activated.push_back(type);
+  });
+
+  dash::LocalResult result;
+  result.uri = "file:///notes.txt";
+  view->Activate(result, 0, dash::ResultView::ActivateType::PREVIEW);
+  EXPECT_TRUE(activated.empty());
+
+  result.uri = "x-unity-no-preview-action";
+  view->Activate(result, 0, dash::ResultView::ActivateType::PREVIEW);
+  EXPECT_THAT(activated, ElementsAre(dash::ResultView::ActivateType::DIRECT));
+}
+
 TEST_F(TestResultViewGrid, TestQueueDrawMouseMoveInsideUnfocusedIcon)
 {
   EXPECT_CALL(*view, QueueDraw())

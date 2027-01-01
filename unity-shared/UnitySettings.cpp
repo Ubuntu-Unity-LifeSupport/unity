@@ -110,7 +110,7 @@ public:
     , cached_launcher_position_(LauncherPosition::LEFT)
     , cached_form_factor_(FormFactor::DESKTOP)
     , cursor_scale_(1.0)
-    , cached_double_click_activate_(true)
+    , cached_double_click_activate_(false)
     , remote_content_enabled_(true)
   {
     InitializeLowGfx();
