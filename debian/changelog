@@ -1,3 +1,12 @@
+unity (7.7.1+26.04.20260306-0ubuntu3+unity35) resolute; urgency=medium
+
+  * Launcher: a program pinned from a desktop file outside the usual
+    directories, for example on the desktop or in /opt, was gone after the
+    next login, because it was stored without its path. Pin such a program
+    once more. (UNITY-20270101-005)
+
+ -- Ubuntu Unity Life Support <mihail.rozshko@gmail.com>  Fri, 01 Jan 2027 21:21:36 +0000
+
 unity (7.7.1+26.04.20260306-0ubuntu3+unity34) resolute; urgency=medium
 
   * Dash: a Return starts only a result of the typed text. When the service
