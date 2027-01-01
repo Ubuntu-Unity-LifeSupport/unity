@@ -1,3 +1,17 @@
+unity (7.7.1+26.04.20260306-0ubuntu3+unity36) resolute; urgency=medium
+
+  * A double click in the Dash no longer goes through to what lies below.
+    The first click starts a program and closes the Dash; the second one
+    pressed the window there. A double click on the Dash's close button
+    even closed a maximized window. The HUD is treated in the same way.
+  * Dash: one click opens a file, a folder or any other result. Until now
+    that was so only for programs and the commands of Alt+F2; with a file
+    one click did nothing and a double click was needed. To have that back,
+    set com.canonical.Unity double-click-activate to true.
+    (UNITY-20270101-006)
+
+ -- Ubuntu Unity Life Support <mihail.rozshko@gmail.com>  Sat, 02 Jan 2027 01:28:58 +0000
+
 unity (7.7.1+26.04.20260306-0ubuntu3+unity35) resolute; urgency=medium
 
   * Launcher: a program pinned from a desktop file outside the usual
