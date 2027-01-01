@@ -434,46 +434,47 @@ TEST_F(TestApplicationLauncherIcon, UpdateDesktopReSavesIconPosition)
   EXPECT_TRUE(saved);
 }
 
-TEST_F(TestApplicationLauncherIcon, UpdateDesktopEmptyForgetsIconPosition)
+TEST_F(TestApplicationLauncherIcon, UpdateDesktopFileSnapRemoteUri)
 {
-  usc_icon->Stick(true);
-
-  bool forgot = false;
-  usc_icon->position_forgot.connect([&forgot] {forgot = true;});
-  usc_app->desktop_file_ = "";
+  usc_app->desktop_file_ = "/snap/foo/12/meta/gui/foo_foo.desktop";
   usc_app->desktop_file.changed.emit(usc_app->desktop_file_);
 
-  EXPECT_FALSE(mock_app->sticky());
-  EXPECT_FALSE(mock_icon->IsSticky());
-  EXPECT_TRUE(forgot);
+  EXPECT_EQ(FavoriteStore::URI_PREFIX_APP + "foo_foo.desktop", usc_icon->RemoteUri());
+
+  // An update changes the revision, and with it the path.
+  usc_icon->Stick(true);
+  bool uri_updated = false;
+  bool forgot = false;
+  usc_icon->uri_changed.connect([&uri_updated] (std::string const&) { uri_updated = true; });
+  usc_icon->position_forgot.connect([&forgot] { forgot = true; });
+
+  usc_app->desktop_file_ = "/snap/foo/13/meta/gui/foo_foo.desktop";
+  usc_app->desktop_file.changed.emit(usc_app->desktop_file_);
+
+  EXPECT_EQ(FavoriteStore::URI_PREFIX_APP + "foo_foo.desktop", usc_icon->RemoteUri());
+  EXPECT_TRUE(usc_icon->IsSticky());
+  EXPECT_FALSE(uri_updated);
+  EXPECT_FALSE(forgot);
 }
 
-TEST_F(TestApplicationLauncherIcon, UpdateDesktopEmptyForgetsIconPositionAndUpdatesUri)
+// The desktop file of a snap is away for a while when it is updated.
+TEST_F(TestApplicationLauncherIcon, UpdateDesktopEmptyKeepsIconPositionAndUpdatesUri)
 {
   usc_icon->Stick(true);
 
   bool forgot = false;
   bool uri_updated = false;
-  bool saved = false;
 
-  usc_icon->position_forgot.connect([&forgot, &uri_updated] {
-    ASSERT_FALSE(uri_updated);
-    forgot = true;
-  });
-  usc_icon->uri_changed.connect([&forgot, &uri_updated] (std::string const&) {
-    ASSERT_TRUE(forgot);
-    uri_updated = true;
-  });
-  usc_icon->position_saved.connect([&saved] { saved = false; });
+  usc_icon->position_forgot.connect([&forgot] { forgot = true; });
+  usc_icon->uri_changed.connect([&uri_updated] (std::string const&) { uri_updated = true; });
 
   usc_app->desktop_file_ = "";
   usc_app->desktop_file.changed.emit(usc_app->desktop_file_);
 
-  EXPECT_FALSE(usc_app->sticky());
-  EXPECT_FALSE(usc_icon->IsSticky());
-  EXPECT_TRUE(forgot);
+  EXPECT_TRUE(usc_app->sticky());
+  EXPECT_TRUE(usc_icon->IsSticky());
+  EXPECT_FALSE(forgot);
   EXPECT_TRUE(uri_updated);
-  EXPECT_FALSE(saved);
 }
 
 TEST_F(TestApplicationLauncherIcon, UpdateDesktopUpdatesIconUri)

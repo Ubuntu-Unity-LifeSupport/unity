@@ -29,6 +29,7 @@
 
 #include "ApplicationLauncherIcon.h"
 #include "FavoriteStore.h"
+#include "FavoriteStorePrivate.h"
 #include "unity-shared/DesktopApplicationManager.h"
 #include "unity-shared/AppLaunchContext.h"
 
@@ -55,17 +56,7 @@ enum MenuItemType
   SIZE
 };
 
-// Normalize snap desktop file paths to stable desktop IDs
-std::string NormalizeDesktopId(std::string const& id)
-{
-  // If it's already just an ID, return it
-  if (id.find('/') == std::string::npos)
-    return id;
-  return id.substr(id.find_last_of('/') + 1);
 }
-
-}
-
 
 NUX_IMPLEMENT_OBJECT_TYPE(ApplicationLauncherIcon);
 
@@ -310,7 +301,7 @@ void ApplicationLauncherIcon::UpdateDesktopFile()
           _source_manager.AddTimeoutSeconds(5, [this, desktop_file] {
             if (!g_file_query_exists(desktop_file, nullptr))
             {
-              std::string desktop_id = NormalizeDesktopId(app_->desktop_id());
+              std::string desktop_id = internal::impl::NormalizeDesktopIdFromPath(app_->desktop_id());
               glib::Object<GDesktopAppInfo> desktopInfo(g_desktop_app_info_new(desktop_id.c_str()));
 
               if (!desktopInfo)
@@ -759,7 +750,7 @@ void ApplicationLauncherIcon::UpdateIconGeometries(std::vector<nux::Point3> cons
 
 void ApplicationLauncherIcon::UpdateRemoteUri()
 {
-  std::string desktop_id = NormalizeDesktopId(app_->desktop_id());
+  std::string desktop_id = internal::impl::NormalizeDesktopIdFromPath(app_->desktop_id());
 
   if (!desktop_id.empty())
   {
