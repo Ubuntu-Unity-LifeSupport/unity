@@ -46,6 +46,8 @@ namespace dash
 
 class ScopeScrollView;
 
+bool IsInNameOrProgram(std::string const& text, std::string const& name, std::string const& uri);
+
 class ScopeView : public nux::View, public unity::debug::Introspectable
 {
   NUX_DECLARE_OBJECT_TYPE(ScopeView, nux::View);

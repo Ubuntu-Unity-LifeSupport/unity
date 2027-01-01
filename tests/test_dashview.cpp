@@ -655,6 +655,99 @@ TEST_F(TestDashView, BackToAnEarlierTextItsRowsAreGone)
   EXPECT_EQ(setup.scope_view->activations, 1);
 }
 
+TEST_F(TestDashView, RowsOfABeginningActivateWhenTheWindowEnds)
+{
+  auto setup = SetupSearch("xter");
+  DeliverRows(setup);
+  TypeAndWait(setup, "xterm");
+
+  setup.view->OnEntryActivated();
+  EXPECT_EQ(setup.scope_view->calls, 0);
+  WaitPastActivateWindow();
+  EXPECT_EQ(setup.scope_view->activations, 1);
+}
+
+TEST_F(TestDashView, RowsOfABeginningWithoutTheTextWait)
+{
+  auto setup = SetupSearch("xter");
+  DeliverRows(setup);
+  FinishSearch("xter");
+  setup.scope_view->first_row_matches = false;
+  TypeAndWait(setup, "xterm");
+
+  setup.view->OnEntryActivated();
+  WaitPastActivateWindow();
+  EXPECT_EQ(setup.scope_view->calls, 0);
+
+  FinishSearch("xterm");
+  EXPECT_EQ(setup.scope_view->activations, 1);
+}
+
+TEST_F(TestDashView, UnsureRowsOfABeginningDoNotCount)
+{
+  auto setup = SetupSearch("pluma");
+  TypeAndWait(setup, "x");
+  DeliverRows(setup);
+  TypeAndWait(setup, "xterm");
+
+  setup.view->OnEntryActivated();
+  WaitPastActivateWindow();
+  EXPECT_EQ(setup.scope_view->calls, 0);
+}
+
+TEST_F(TestDashView, RowsOfTheEmptySearchDoNotCount)
+{
+  auto setup = SetupSearch("pluma");
+  FinishSearch("pluma");
+  TypeAndWait(setup, "");
+  DeliverRows(setup);
+  FinishSearch("");
+  TypeAndWait(setup, "xterm");
+
+  setup.view->OnEntryActivated();
+  WaitPastActivateWindow();
+  EXPECT_EQ(setup.scope_view->calls, 0);
+}
+
+TEST_F(TestDashView, LateBatchOfALongerTextMakesTheRowsUnsure)
+{
+  auto setup = SetupSearch("x");
+  DeliverRows(setup);
+  FinishSearch("x");
+  TypeAndWait(setup, "xk");
+  HeldSearches::Get().clear();
+  TypeAndWait(setup, "x");
+  DeliverRows(setup);
+
+  setup.view->OnEntryActivated();
+  WaitPastActivateWindow();
+  EXPECT_EQ(setup.scope_view->calls, 0);
+
+  FinishSearch("x");
+  EXPECT_EQ(setup.scope_view->activations, 1);
+}
+
+TEST(TestIsInNameOrProgram, TextIsSoughtInNameAndProgram)
+{
+  const std::string mines = "application://org.gnome.Mines.desktop";
+
+  EXPECT_TRUE(IsInNameOrProgram("mines", "Мины", mines));
+  EXPECT_TRUE(IsInNameOrProgram("мин", "Мины", mines));
+  EXPECT_TRUE(IsInNameOrProgram("XTerm", "UXTerm", "application://debian-uxterm.desktop"));
+  EXPECT_TRUE(IsInNameOrProgram("gimp", "Editor", "application://gimp-3.0.desktop"));
+  EXPECT_FALSE(IsInNameOrProgram("minesx", "Мины", mines));
+  EXPECT_TRUE(IsInNameOrProgram("desktop", "Desktop Sharing", "application://vino.desktop"));
+}
+
+TEST(TestIsInNameOrProgram, WhatEveryProgramHasDoesNotCount)
+{
+  for (auto const& text : {"top", "desktop", "org", "gnome", "application", "."})
+    EXPECT_FALSE(IsInNameOrProgram(text, "Мины", "application://org.gnome.Mines.desktop")) << text;
+
+  EXPECT_FALSE(IsInNameOrProgram("desk", "XTerm", "application://debian-xterm.desktop"));
+  EXPECT_FALSE(IsInNameOrProgram("home", "Notes", "file:///home/user/notes.txt"));
+}
+
 TEST_F(TestDashView, LateBatchOfAShorterTextIsNotActivated)
 {
   auto setup = SetupSearch("p");
@@ -768,6 +861,7 @@ TEST_F(TestDashView, ReturnBeforeTheTextIsSentIsKept)
 {
   auto setup = SetupSearch("xter");
   DeliverRows(setup);
+  setup.scope_view->first_row_matches = false;
   Utils::WaitForTimeoutMSec(270);
 
   // the window of "xter" ends while "xterm" still waits to be sent
@@ -777,9 +871,23 @@ TEST_F(TestDashView, ReturnBeforeTheTextIsSentIsKept)
   EXPECT_EQ(setup.scope_view->calls, 0);
 
   Utils::WaitForTimeoutMSec(400);
+  setup.scope_view->first_row_matches = true;
   DeliverRows(setup);
   Utils::WaitForTimeoutMSec(50);
   EXPECT_EQ(setup.scope_view->activations, 1);
+}
+
+TEST_F(TestDashView, RowsOfAnotherTextDoNotCountBeforeTheNewOneIsSent)
+{
+  auto setup = SetupSearch("pluma");
+  DeliverRows(setup);
+  FinishSearch("pluma");
+  Utils::WaitForTimeoutMSec(270);
+
+  setup.view->search_bar_->search_string = "xterm";
+  setup.view->OnEntryActivated();
+  Utils::WaitForTimeoutMSec(35);
+  EXPECT_EQ(setup.scope_view->calls, 0);
 }
 
 TEST_F(TestDashView, RowsOfAReplacedModelDoNotCount)

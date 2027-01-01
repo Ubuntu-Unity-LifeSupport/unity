@@ -741,13 +741,24 @@ void ScopeView::OnResultRemoved(Result const& result)
   QueueCategoryCountsCheck();
 }
 
+namespace
+{
+bool IsBeginningOf(std::string const& beginning, std::string const& text)
+{
+  return !beginning.empty() && text.compare(0, beginning.size(), beginning) == 0;
+}
+}
+
 // The first transaction of a search removes every row it has not found, but a search that was still running when this one
 // began can deliver late. Then only the finish of this one counts, or, while "xterm" is typed and "x" was still running, a
 // first row that has the whole text in it.
 void ScopeView::OnResultsTransactionEnd()
 {
   if (older_search_open_)
+  {
+    rows_valid_ = false;
     return;
+  }
 
   rows_string_ = search_string_;
   rows_valid_ = true;
@@ -757,7 +768,14 @@ void ScopeView::OnResultsTransactionEnd()
 
 bool ScopeView::HasRowsFor(std::string const& search_string) const
 {
-  return rows_valid_ && rows_string_ == search_string && (!rows_maybe_shorter_ || FirstRowMatches(search_string));
+  if (!rows_valid_)
+    return false;
+
+  if (rows_string_ == search_string && !rows_maybe_shorter_)
+    return true;
+
+  // Further letters often leave the same rows, and then nothing is sent for them: a row that has the whole text will do.
+  return IsBeginningOf(rows_string_, search_string) && FirstRowMatches(search_string);
 }
 
 void ScopeView::CheckNoResults(glib::HintsMap const& hints)
@@ -872,13 +890,13 @@ bool ScopeView::PerformSearch(std::string const& search_query, SearchCallback co
 
   if (search_open_ && search_string_ != search_query)
   {
-    if (!search_string_.empty() && search_query.compare(0, search_string_.size(), search_string_) == 0)
+    if (IsBeginningOf(search_string_, search_query))
       shorter_search_open_ = true;
     else
       older_search_open_ = true;
   }
 
-  if (search_query != rows_string_)
+  if (search_query != rows_string_ && !IsBeginningOf(rows_string_, search_query))
     rows_valid_ = false;
 
   search_string_ = search_query;
@@ -1072,19 +1090,36 @@ bool ScopeView::IsFirstRowFinal() const
   return category_index >= 0 && scope_->categories()->RowAtIndex(category_index).id() == "applications.scope";
 }
 
+// The name can be translated, so the program counts too: "Mines" of application://org.gnome.Mines.desktop.
+bool IsInNameOrProgram(std::string const& text, std::string const& name, std::string const& uri)
+{
+  static const std::string scheme = "application://", suffix = ".desktop";
+  std::string program;
+
+  if (uri.compare(0, scheme.size(), scheme) == 0)
+  {
+    program = uri.substr(scheme.size());
+    if (program.size() > suffix.size() && program.compare(program.size() - suffix.size(), suffix.size(), suffix) == 0)
+      program.resize(program.size() - suffix.size());
+
+    auto vendor_end = program.find('.', program.find('.') + 1);
+    if (vendor_end != std::string::npos)
+      program.erase(0, vendor_end + 1);
+  }
+
+  auto casefold = [] (std::string const& str) { return glib::String(g_utf8_casefold(str.c_str(), -1)).Str(); };
+  std::string const& folded_text = casefold(text);
+  return casefold(name).find(folded_text) != std::string::npos || casefold(program).find(folded_text) != std::string::npos;
+}
+
 bool ScopeView::FirstRowMatches(std::string const& text) const
 {
   int category_index = GetFirstRowCategory();
   if (category_index < 0)
     return false;
 
-  auto casefold = [] (std::string const& str) { return glib::String(g_utf8_casefold(str.c_str(), -1)).Str(); };
   Result result(*category_views_[category_index]->GetChildView()->GetIteratorAtRow(0));
-  std::string const& uri = result.uri();
-
-  // the name can be translated
-  return casefold(result.name()).find(casefold(text)) != std::string::npos ||
-         (uri.compare(0, 14, "application://") == 0 && casefold(uri).find(casefold(text), 14) != std::string::npos);
+  return IsInNameOrProgram(text, result.name(), result.uri());
 }
 
 bool ScopeView::ActivateFirst()
