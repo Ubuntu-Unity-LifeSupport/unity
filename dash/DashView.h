@@ -124,6 +124,7 @@ private:
   void SetPendingActivation(gint64 return_time);
   void CancelPendingActivation();
   void ActivateFirstOrWait();
+  void OnScopeRowsArrived();
   std::string AnalyseScopeURI(std::string const& uri);
   void UpdateScopeFilter(std::string scope_id, std::string filter, std::string value);
   void UpdateScopeFilterValue(Filter::Ptr filter, std::string value);
@@ -186,6 +187,7 @@ private:
   std::unique_ptr<PendingActivation> pending_activation_;
   std::pair<std::string, std::string> search_in_flight_;
   glib::Source::UniquePtr activate_delay_;
+  glib::Source::UniquePtr rows_arrived_idle_;
   glib::Source::UniquePtr pending_activation_deadline_;
   unsigned pending_activation_timeout_;
   bool visible_;

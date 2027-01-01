@@ -1208,6 +1208,7 @@ void DashView::OnScopeAdded(Scope::Ptr const& scope, int position)
   view->neko_mode = neko_mode_;
   view->SetVisible(false);
   view->result_activated.connect(sigc::mem_fun(this, &DashView::OnResultActivated));
+  view->rows_arrived.connect(sigc::mem_fun(this, &DashView::OnScopeRowsArrived));
 
   scopes_layout_->AddView(view.GetPointer(), 1);
   scope_views_[scope->id] = view;
@@ -1417,11 +1418,40 @@ void DashView::ActivateFirstOrWait()
   gint64 return_time = pending_activation_ ? pending_activation_->return_time : g_get_monotonic_time();
   CancelPendingActivation();
 
-  if (active_scope_view_->ActivateFirst())
+  auto const& search = CurrentSearch();
+  bool in_flight = !search_in_flight_.first.empty() && search_in_flight_ == search;
+
+  // Never a row of an earlier search.
+  if (active_scope_view_->HasRowsFor(search.second))
+  {
+    if (!active_scope_view_->ActivateFirst() && in_flight)
+      SetPendingActivation(return_time);
+    return;
+  }
+
+  SetPendingActivation(return_time);
+
+  // The search failed, or a filter has replaced it: ask once more.
+  if (!in_flight && !search_bar_->in_live_search())
+    search_bar_->ForceLiveSearch();
+}
+
+// Results of the searched text came after the activation delay: no need to wait for every scope to finish.
+void DashView::OnScopeRowsArrived()
+{
+  if (!pending_activation_ || activate_delay_)
     return;
 
-  if (!search_in_flight_.first.empty() && search_in_flight_ == CurrentSearch())
-    SetPendingActivation(return_time);
+  rows_arrived_idle_.reset(new glib::Idle([this] {
+    if (pending_activation_ && !activate_delay_ && active_scope_view_.IsValid() &&
+        std::make_pair(pending_activation_->scope_id, pending_activation_->search_string) == CurrentSearch() &&
+        active_scope_view_->HasRowsFor(pending_activation_->search_string) && active_scope_view_->IsFirstRowFinal())
+    {
+      ActivateFirstOrWait();
+    }
+
+    return false;
+  }));
 }
 
 // Keyboard navigation

@@ -146,6 +146,11 @@ ScopeView::ScopeView(Scope::Ptr const& scope, nux::Area* show_filters)
 , neko_mode(false)
 , scope_(scope)
 , no_results_active_(false)
+, rows_valid_(false)
+, search_open_(false)
+, older_search_open_(false)
+, shorter_search_open_(false)
+, rows_maybe_shorter_(false)
 , last_good_filter_model_(-1)
 , filter_expansion_pushed_(false)
 , scope_connected_(scope ? scope->connected : false)
@@ -371,6 +376,7 @@ void ScopeView::SetupResults(Results::Ptr const& results)
 {
   conn_manager_.RemoveAndClear(&result_added_connection_);
   conn_manager_.RemoveAndClear(&result_removed_connection_);
+  conn_manager_.RemoveAndClear(&results_transaction_connection_);
 
   if (!results)
     return;
@@ -379,6 +385,8 @@ void ScopeView::SetupResults(Results::Ptr const& results)
   result_added_connection_ = conn_manager_.Add(conn);
   conn = results->result_removed.connect(sigc::mem_fun(this, &ScopeView::OnResultRemoved));
   result_removed_connection_ = conn_manager_.Add(conn);
+  results_transaction_connection_ = conn_manager_.Add(
+    results->end_transaction.connect(sigc::hide(sigc::hide(sigc::mem_fun(this, &ScopeView::OnResultsTransactionEnd)))));
 
   results->model.changed.connect([this] (glib::Object<DeeModel> model)
   {
@@ -733,6 +741,25 @@ void ScopeView::OnResultRemoved(Result const& result)
   QueueCategoryCountsCheck();
 }
 
+// The first transaction of a search removes every row it has not found, but a search that was still running when this one
+// began can deliver late. Then only the finish of this one counts, or, while "xterm" is typed and "x" was still running, a
+// first row that has the whole text in it.
+void ScopeView::OnResultsTransactionEnd()
+{
+  if (older_search_open_)
+    return;
+
+  rows_string_ = search_string_;
+  rows_valid_ = true;
+  rows_maybe_shorter_ = shorter_search_open_;
+  rows_arrived.emit();
+}
+
+bool ScopeView::HasRowsFor(std::string const& search_string) const
+{
+  return rows_valid_ && rows_string_ == search_string && (!rows_maybe_shorter_ || FirstRowMatches(search_string));
+}
+
 void ScopeView::CheckNoResults(glib::HintsMap const& hints)
 {
   gint count = scope_->results() ? scope_->results()->count() : 0;
@@ -843,9 +870,22 @@ bool ScopeView::PerformSearch(std::string const& search_query, SearchCallback co
       group->SetExpanded(false);
   }
 
+  if (search_open_ && search_string_ != search_query)
+  {
+    if (!search_string_.empty() && search_query.compare(0, search_string_.size(), search_string_) == 0)
+      shorter_search_open_ = true;
+    else
+      older_search_open_ = true;
+  }
+
+  if (search_query != rows_string_)
+    rows_valid_ = false;
+
   search_string_ = search_query;
   if (scope_)
   {
+    search_open_ = true;
+
     // 150ms to hide the no reults message if its take a while to return results
     hide_message_delay_.reset(new glib::Timeout(150, [this] () {
       HideResultsMessage();
@@ -857,6 +897,16 @@ bool ScopeView::PerformSearch(std::string const& search_query, SearchCallback co
 
     scope_->Search(search_query, [this, callback] (std::string const& search_string, glib::HintsMap const& hints, glib::Error const& err)
     {
+      if (!err && search_string == search_string_)
+      {
+        search_open_ = false;
+        older_search_open_ = false;
+        shorter_search_open_ = false;
+        rows_maybe_shorter_ = false;
+        rows_string_ = search_string;
+        rows_valid_ = true;
+      }
+
       if (err && !scope_connected_)
       {
         // if we've failed a search due to connection issue, we need to try again when we re-connect
@@ -997,6 +1047,46 @@ void ScopeView::PerformPageNavigation(ScrollDir dir)
   scroll_view_->page_direction.emit(dir);
 }
 
+int ScopeView::GetFirstRowCategory() const
+{
+  // the first displayed category might not be category_views_[0]
+  for (unsigned int category_index : category_order_)
+  {
+    if (category_views_.size() <= category_index)
+      continue;
+
+    ResultView* result_view = category_views_[category_index]->GetChildView();
+    if (result_view && !result_view->GetIteratorAtRow(0).IsLast())
+      return category_index;
+  }
+
+  return -1;
+}
+
+bool ScopeView::IsFirstRowFinal() const
+{
+  if (!scope_ || scope_->id() != "home.scope")
+    return true;
+
+  int category_index = GetFirstRowCategory();
+  return category_index >= 0 && scope_->categories()->RowAtIndex(category_index).id() == "applications.scope";
+}
+
+bool ScopeView::FirstRowMatches(std::string const& text) const
+{
+  int category_index = GetFirstRowCategory();
+  if (category_index < 0)
+    return false;
+
+  auto casefold = [] (std::string const& str) { return glib::String(g_utf8_casefold(str.c_str(), -1)).Str(); };
+  Result result(*category_views_[category_index]->GetChildView()->GetIteratorAtRow(0));
+  std::string const& uri = result.uri();
+
+  // the name can be translated
+  return casefold(result.name()).find(casefold(text)) != std::string::npos ||
+         (uri.compare(0, 14, "application://") == 0 && casefold(uri).find(casefold(text), 14) != std::string::npos);
+}
+
 bool ScopeView::ActivateFirst()
 {
   if (!scope_)
@@ -1005,24 +1095,13 @@ bool ScopeView::ActivateFirst()
   Results::Ptr results = scope_->results;
   if (results->count())
   {
-    // the first displayed category might not be category_views_[0]
-    for (auto iter = category_order_.begin(); iter != category_order_.end(); ++iter)
+    int category_index = GetFirstRowCategory();
+    if (category_index >= 0)
     {
-      unsigned int category_index = *iter;
-      if (category_views_.size() <= category_index)
-       continue;
-      PlacesGroup::Ptr group = category_views_[category_index];
-
-      ResultView* result_view = group->GetChildView();
-      if (result_view == nullptr) continue;
-
-      auto it = result_view->GetIteratorAtRow(0);
-      if (!it.IsLast())
-      {
-        Result result(*it);
-        result_view->Activate(result, result_view->GetIndexForLocalResult(result), ResultView::ActivateType::DIRECT);
-        return true;
-      }
+      ResultView* result_view = category_views_[category_index]->GetChildView();
+      Result result(*result_view->GetIteratorAtRow(0));
+      result_view->Activate(result, result_view->GetIndexForLocalResult(result), ResultView::ActivateType::DIRECT);
+      return true;
     }
 
     // Fallback

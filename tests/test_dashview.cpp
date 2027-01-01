@@ -66,12 +66,21 @@ struct HeldSearches
     static std::vector<std::pair<std::string, ScopeProxyInterface::SearchCallback>> searches;
     return searches;
   }
+
+  static Results::Ptr& Rows()
+  {
+    static Results::Ptr rows = std::make_shared<Results>(ModelType::LOCAL);
+    return rows;
+  }
 };
 
 class HoldingScopeProxy : public MockScopeProxy
 {
 public:
-  HoldingScopeProxy() : MockScopeProxy("", "", 0) {}
+  HoldingScopeProxy() : MockScopeProxy("", "", 0)
+  {
+    results.SetGetterFunction([] { return HeldSearches::Rows(); });
+  }
 
   void Search(std::string const& search_hint, glib::HintsMap const&, SearchCallback const& callback, GCancellable*) override
   {
@@ -114,6 +123,8 @@ public:
   CountingScopeView(Scope::Ptr const& scope)
     : ScopeView(scope, nullptr)
     , has_results(false)
+    , first_row_final(true)
+    , first_row_matches(true)
     , calls(0)
     , activations(0)
   {}
@@ -126,7 +137,19 @@ public:
     return has_results;
   }
 
+  bool IsFirstRowFinal() const override
+  {
+    return first_row_final;
+  }
+
+  bool FirstRowMatches(std::string const&) const override
+  {
+    return first_row_matches;
+  }
+
   bool has_results;
+  bool first_row_final;
+  bool first_row_matches;
   int calls;
   int activations;
 };
@@ -160,6 +183,7 @@ public:
     using DashView::OnEntryActivated;
     using DashView::FindKeyFocusArea;
     using DashView::FindAreaUnderMouse;
+    using DashView::OnScopeRowsArrived;
   };
 
   struct PendingSetup
@@ -172,6 +196,7 @@ public:
   PendingSetup SetupSearch(std::string const& text)
   {
     HeldSearches::Get().clear();
+    HeldSearches::Rows() = std::make_shared<Results>(ModelType::LOCAL);
     Scopes::Ptr scopes(new HoldingGSettingsScopes(scopes_default));
     PendingSetup setup;
     setup.view = new MockDashView(scopes, application_starter_);
@@ -179,6 +204,13 @@ public:
     setup.scope_view = new CountingScopeView(scopes->GetScope("testscope1.scope"));
     setup.view->scope_views_["testscope1.scope"] = setup.scope_view;
     setup.view->active_scope_view_ = setup.scope_view;
+    setup.scope_view->rows_arrived.connect(sigc::mem_fun(setup.view.GetPointer(), &MockDashView::OnScopeRowsArrived));
+    TypeAndWait(setup, text);
+    return setup;
+  }
+
+  static void TypeAndWait(PendingSetup& setup, std::string const& text)
+  {
     setup.view->search_bar_->search_string = text;
     Utils::WaitUntilMSec([text] {
       for (auto const& search : HeldSearches::Get())
@@ -186,7 +218,13 @@ public:
           return true;
       return false;
     }, true, 2000, "search not started");
-    return setup;
+  }
+
+  // One batch of the running search's results.
+  static void DeliverRows(PendingSetup& setup, bool has_results = true)
+  {
+    setup.scope_view->has_results = has_results;
+    HeldSearches::Rows()->end_transaction.emit(0, 1);
   }
 
   // Completes the held search for text, reporting it as finished for reported (default: text).
@@ -277,8 +315,7 @@ TEST_F(TestDashView, ReturnInsideWindowWithoutResultsActivatesWhenSearchFinishes
 
   setup.view->OnEntryActivated();
   WaitPastActivateWindow();
-  EXPECT_EQ(setup.scope_view->activations, 0);
-  EXPECT_GE(setup.scope_view->calls, 1);
+  EXPECT_EQ(setup.scope_view->calls, 0);
 
   setup.scope_view->has_results = true;
   FinishSearch("xterm");
@@ -289,7 +326,7 @@ TEST_F(TestDashView, ReturnWithResultsActivatesAtOnce)
 {
   auto setup = SetupSearch("xterm");
   WaitPastActivateWindow();
-  setup.scope_view->has_results = true;
+  DeliverRows(setup);
 
   setup.view->OnEntryActivated();
   EXPECT_EQ(setup.scope_view->activations, 1);
@@ -301,7 +338,7 @@ TEST_F(TestDashView, ReturnWithResultsActivatesAtOnce)
 TEST_F(TestDashView, ReturnInsideWindowWithResultsActivatesWhenWindowEnds)
 {
   auto setup = SetupSearch("xterm");
-  setup.scope_view->has_results = true;
+  DeliverRows(setup);
 
   setup.view->OnEntryActivated();
   EXPECT_EQ(setup.scope_view->activations, 0);
@@ -467,6 +504,297 @@ TEST_F(TestDashView, ReturnAfterSearchFinishedWithoutResultsIsNotKept)
   setup.scope_view->has_results = true;
   FinishSearch("xterm");
   EXPECT_EQ(setup.scope_view->activations, 0);
+}
+
+
+// The rows on screen are those of an earlier search in the following tests, until a batch or the finish comes.
+
+TEST_F(TestDashView, OldRowsAreNotActivated)
+{
+  auto setup = SetupSearch("pluma");
+  DeliverRows(setup);
+  FinishSearch("pluma");
+  TypeAndWait(setup, "xterm");
+
+  setup.view->OnEntryActivated();
+  WaitPastActivateWindow();
+  setup.view->OnEntryActivated();
+  EXPECT_EQ(setup.scope_view->calls, 0);
+
+  FinishSearch("xterm");
+  EXPECT_EQ(setup.scope_view->activations, 1);
+}
+
+TEST_F(TestDashView, FirstBatchActivatesBeforeTheFinish)
+{
+  auto setup = SetupSearch("pluma");
+  DeliverRows(setup);
+  FinishSearch("pluma");
+  TypeAndWait(setup, "xterm");
+  setup.view->OnEntryActivated();
+  WaitPastActivateWindow();
+
+  DeliverRows(setup);
+  EXPECT_EQ(setup.scope_view->activations, 0);
+  Utils::WaitForTimeoutMSec(50);
+  EXPECT_EQ(setup.scope_view->activations, 1);
+
+  FinishSearch("xterm");
+  EXPECT_EQ(setup.scope_view->activations, 1);
+}
+
+TEST_F(TestDashView, EmptyBatchKeepsTheReturn)
+{
+  auto setup = SetupSearch("pluma");
+  DeliverRows(setup);
+  FinishSearch("pluma");
+  TypeAndWait(setup, "xterm");
+  setup.view->OnEntryActivated();
+  WaitPastActivateWindow();
+
+  DeliverRows(setup, false);
+  Utils::WaitForTimeoutMSec(50);
+  DeliverRows(setup);
+  Utils::WaitForTimeoutMSec(50);
+  EXPECT_EQ(setup.scope_view->activations, 1);
+}
+
+TEST_F(TestDashView, EmptyBatchAndFinishDropTheReturn)
+{
+  auto setup = SetupSearch("pluma");
+  DeliverRows(setup);
+  FinishSearch("pluma");
+  TypeAndWait(setup, "xterm");
+  setup.view->OnEntryActivated();
+  WaitPastActivateWindow();
+
+  DeliverRows(setup, false);
+  Utils::WaitForTimeoutMSec(50);
+  FinishSearch("xterm");
+  DeliverRows(setup);
+  Utils::WaitForTimeoutMSec(50);
+  EXPECT_EQ(setup.scope_view->activations, 0);
+}
+
+TEST_F(TestDashView, FilesFirstWaitForTheApplications)
+{
+  auto setup = SetupSearch("xterm");
+  setup.view->OnEntryActivated();
+  WaitPastActivateWindow();
+
+  setup.scope_view->first_row_final = false;
+  DeliverRows(setup);
+  Utils::WaitForTimeoutMSec(50);
+  EXPECT_EQ(setup.scope_view->calls, 0);
+
+  setup.scope_view->first_row_final = true;
+  DeliverRows(setup);
+  Utils::WaitForTimeoutMSec(50);
+  EXPECT_EQ(setup.scope_view->activations, 1);
+}
+
+TEST_F(TestDashView, BatchOfAnOlderUnfinishedSearchDoesNotCount)
+{
+  auto setup = SetupSearch("pluma");
+  TypeAndWait(setup, "xterm");
+  setup.view->OnEntryActivated();
+  WaitPastActivateWindow();
+
+  DeliverRows(setup);
+  Utils::WaitForTimeoutMSec(50);
+  setup.view->OnEntryActivated();
+  EXPECT_EQ(setup.scope_view->calls, 0);
+
+  FinishSearch("xterm");
+  EXPECT_EQ(setup.scope_view->activations, 1);
+}
+
+TEST_F(TestDashView, OlderUnfinishedSearchIsRememberedOverFurtherLetters)
+{
+  auto setup = SetupSearch("pluma");
+  TypeAndWait(setup, "x");
+  TypeAndWait(setup, "xterm");
+  setup.view->OnEntryActivated();
+  WaitPastActivateWindow();
+
+  DeliverRows(setup);
+  Utils::WaitForTimeoutMSec(50);
+  EXPECT_EQ(setup.scope_view->calls, 0);
+}
+
+TEST_F(TestDashView, UnfinishedSearchOfAShorterTextDoesNotDelay)
+{
+  auto setup = SetupSearch("xt");
+  TypeAndWait(setup, "xterm");
+  setup.view->OnEntryActivated();
+  WaitPastActivateWindow();
+
+  DeliverRows(setup);
+  Utils::WaitForTimeoutMSec(50);
+  EXPECT_EQ(setup.scope_view->activations, 1);
+}
+
+TEST_F(TestDashView, BackToAnEarlierTextItsRowsAreGone)
+{
+  auto setup = SetupSearch("xterm");
+  DeliverRows(setup);
+  FinishSearch("xterm");
+
+  // the rows of one of these two are on screen
+  TypeAndWait(setup, "pluma");
+  TypeAndWait(setup, "mines");
+  DeliverRows(setup);
+
+  HeldSearches::Get().clear();
+  TypeAndWait(setup, "xterm");
+  setup.view->OnEntryActivated();
+  WaitPastActivateWindow();
+  EXPECT_EQ(setup.scope_view->calls, 0);
+
+  FinishSearch("xterm");
+  EXPECT_EQ(setup.scope_view->activations, 1);
+}
+
+TEST_F(TestDashView, LateBatchOfAShorterTextIsNotActivated)
+{
+  auto setup = SetupSearch("p");
+  TypeAndWait(setup, "pluma");
+  setup.view->OnEntryActivated();
+
+  // "Passwords" first
+  setup.scope_view->first_row_matches = false;
+  DeliverRows(setup);
+  WaitPastActivateWindow();
+  setup.view->OnEntryActivated();
+  Utils::WaitForTimeoutMSec(50);
+  EXPECT_EQ(setup.scope_view->calls, 0);
+
+  setup.scope_view->first_row_matches = true;
+  DeliverRows(setup);
+  Utils::WaitForTimeoutMSec(50);
+  EXPECT_EQ(setup.scope_view->activations, 1);
+}
+
+TEST_F(TestDashView, FinishSettlesRowsWithoutTheTextInTheirName)
+{
+  auto setup = SetupSearch("ca");
+  TypeAndWait(setup, "calc");
+  setup.view->OnEntryActivated();
+  setup.scope_view->first_row_matches = false;
+  DeliverRows(setup);
+  WaitPastActivateWindow();
+  EXPECT_EQ(setup.scope_view->calls, 0);
+
+  FinishSearch("calc");
+  EXPECT_EQ(setup.scope_view->activations, 1);
+}
+
+TEST_F(TestDashView, ReturnAfterTheFinishDoesNotAskForTheName)
+{
+  auto setup = SetupSearch("ca");
+  TypeAndWait(setup, "calc");
+  setup.scope_view->first_row_matches = false;
+  DeliverRows(setup);
+  WaitPastActivateWindow();
+  FinishSearch("calc");
+
+  setup.view->OnEntryActivated();
+  EXPECT_EQ(setup.scope_view->activations, 1);
+}
+
+TEST_F(TestDashView, NameDoesNotMatterAfterAFinishedShorterSearch)
+{
+  auto setup = SetupSearch("ca");
+  FinishSearch("ca");
+  TypeAndWait(setup, "calc");
+  setup.view->OnEntryActivated();
+  setup.scope_view->first_row_matches = false;
+  DeliverRows(setup);
+  WaitPastActivateWindow();
+  EXPECT_EQ(setup.scope_view->activations, 1);
+}
+
+TEST_F(TestDashView, ReturnAfterAnErrorSearchesAgain)
+{
+  auto setup = SetupSearch("pluma");
+  DeliverRows(setup);
+  FinishSearch("pluma");
+  TypeAndWait(setup, "xterm");
+  WaitPastActivateWindow();
+  FinishSearch("xterm", true);
+  HeldSearches::Get().clear();
+
+  setup.view->OnEntryActivated();
+  EXPECT_EQ(setup.scope_view->calls, 0);
+  Utils::WaitUntilMSec([] { return !HeldSearches::Get().empty(); }, true, 2000, "no second search");
+  ASSERT_EQ(HeldSearches::Get().size(), 1u);
+
+  FinishSearch("xterm");
+  EXPECT_EQ(setup.scope_view->activations, 1);
+}
+
+TEST_F(TestDashView, SecondErrorDropsTheReturn)
+{
+  auto setup = SetupSearch("xterm");
+  WaitPastActivateWindow();
+  FinishSearch("xterm", true);
+  HeldSearches::Get().clear();
+  setup.view->OnEntryActivated();
+  Utils::WaitUntilMSec([] { return !HeldSearches::Get().empty(); }, true, 2000, "no second search");
+
+  setup.scope_view->has_results = true;
+  FinishSearch("xterm", true);
+  WaitPastActivateWindow();
+  EXPECT_EQ(HeldSearches::Get().size(), 1u);
+  EXPECT_EQ(setup.scope_view->calls, 0);
+}
+
+TEST_F(TestDashView, SameTextAgainKeepsItsRows)
+{
+  auto setup = SetupSearch("xterm");
+  DeliverRows(setup);
+  FinishSearch("xterm");
+  WaitPastActivateWindow();
+  HeldSearches::Get().clear();
+
+  setup.view->search_bar_->ForceLiveSearch();
+  Utils::WaitUntilMSec([] { return !HeldSearches::Get().empty(); }, true, 2000, "no second search");
+  setup.view->OnEntryActivated();
+  WaitPastActivateWindow();
+  EXPECT_EQ(setup.scope_view->activations, 1);
+}
+
+TEST_F(TestDashView, ReturnBeforeTheTextIsSentIsKept)
+{
+  auto setup = SetupSearch("xter");
+  DeliverRows(setup);
+  Utils::WaitForTimeoutMSec(270);
+
+  // the window of "xter" ends while "xterm" still waits to be sent
+  setup.view->search_bar_->search_string = "xterm";
+  setup.view->OnEntryActivated();
+  Utils::WaitForTimeoutMSec(35);
+  EXPECT_EQ(setup.scope_view->calls, 0);
+
+  Utils::WaitForTimeoutMSec(400);
+  DeliverRows(setup);
+  Utils::WaitForTimeoutMSec(50);
+  EXPECT_EQ(setup.scope_view->activations, 1);
+}
+
+TEST_F(TestDashView, RowsOfAReplacedModelDoNotCount)
+{
+  auto setup = SetupSearch("pluma");
+  DeliverRows(setup);
+  FinishSearch("pluma");
+  TypeAndWait(setup, "xterm");
+
+  setup.scope_view->has_results = true;
+  HeldSearches::Rows()->SetModel(glib::Object<DeeModel>(dee_sequence_model_new()));
+  EXPECT_FALSE(setup.scope_view->HasRowsFor("xterm"));
+  setup.view->OnEntryActivated();
+  WaitPastActivateWindow();
+  EXPECT_EQ(setup.scope_view->calls, 0);
 }
 
 }

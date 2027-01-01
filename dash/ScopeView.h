@@ -67,6 +67,13 @@ public:
 
   virtual bool ActivateFirst();
 
+  // False while the rows are those of an earlier search.
+  bool HasRowsFor(std::string const& search_string) const;
+  // In the home scope files can arrive before the applications.
+  virtual bool IsFirstRowFinal() const;
+  // Whether the first row's name or program contains the text.
+  virtual bool FirstRowMatches(std::string const& text) const;
+
   nux::ROProperty<std::string> search_string;
   nux::Property<bool> filters_expanded;
   nux::Property<ScopeViewType> view_type;
@@ -75,6 +82,8 @@ public:
   nux::Property<bool> neko_mode;
 
   sigc::signal<void, ResultView::ActivateType, LocalResult const&, GVariant*, std::string const&> result_activated;
+
+  sigc::signal<void> rows_arrived;
 
   typedef std::function<void(std::string const& scope_id, std::string const& search_query, glib::Error const& err)> SearchCallback;
   bool PerformSearch(std::string const& search_query, SearchCallback const& callback);
@@ -102,6 +111,7 @@ private:
 
   void OnResultAdded(Result const& result);
   void OnResultRemoved(Result const& result);
+  void OnResultsTransactionEnd();
 
   void OnSearchComplete(std::string const& search_string, glib::HintsMap const& hints, glib::Error const& err);
 
@@ -127,6 +137,7 @@ private:
   void PopResultFocus(const char* reason);
 
   ResultView* GetResultViewForCategory(unsigned int category_index);
+  int GetFirstRowCategory() const;
 
   virtual PlacesGroup::Ptr CreatePlacesGroup(Category const& category);
 
@@ -153,6 +164,12 @@ private:
   ResultCounts counts_;
   bool no_results_active_;
   std::string search_string_;
+  std::string rows_string_;
+  bool rows_valid_;
+  bool search_open_;
+  bool older_search_open_;
+  bool shorter_search_open_;
+  bool rows_maybe_shorter_;
   PlacesGroup::Ptr last_expanded_group_;
 
   nux::HLayout* layout_;
@@ -173,6 +190,7 @@ private:
 
   connection::handle result_added_connection_;
   connection::handle result_removed_connection_;
+  connection::handle results_transaction_connection_;
 
   connection::handle category_added_connection_;
   connection::handle category_changed_connection_;
