@@ -1,3 +1,15 @@
+unity (7.7.1+26.04.20260306-0ubuntu3+unity34) resolute; urgency=medium
+
+  * Dash: a Return starts only a result of the typed text. When the service
+    that searches was slow, the first row of an earlier search was started
+    instead, whatever had been typed (LP: #1154364). The Return now waits
+    for the results. (UNITY-20261218-002, UNITY-20261229-003)
+  * Build and run the tests that need no display at build time (52
+    programs). UnityCore/IndicatorEntry.h: include <cstdint>.
+    (UNITY-20270101-002)
+
+ -- Ubuntu Unity Life Support <mihail.rozshko@gmail.com>  Fri, 01 Jan 2027 19:08:16 +0000
+
 unity (7.7.1+26.04.20260306-0ubuntu3+unity33) resolute; urgency=medium
 
   * compiz-profile-selector: when one of the two small programs it runs
