@@ -1,3 +1,14 @@
+unity (7.7.1+26.04.20260306-0ubuntu3+unity33) resolute; urgency=medium
+
+  * compiz-profile-selector: when one of the two small programs it runs
+    before the shell fails, run it once more and then start the shell all
+    the same. Until now such a failure ended the session a few seconds
+    after the login, each time (UNITY-20261223-004).
+  * lock-guard: ask for the session's state again after a hand-over that
+    ran out of time.
+
+ -- Ubuntu Unity Life Support <mihail.rozshko@gmail.com>  Fri, 01 Jan 2027 13:35:20 +0000
+
 unity (7.7.1+26.04.20260306-0ubuntu3+unity32) resolute; urgency=medium
 
   * A window's title bar no longer keeps remains of the old picture when its
