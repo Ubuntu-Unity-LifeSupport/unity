@@ -30,7 +30,9 @@ ifeq ($(DEB_HOST_ARCH),$(findstring $(DEB_HOST_ARCH), $(ignore_warnings_archs)))
   cmake_options += -DDISABLE_MAINTAINER_CXXFLAGS=ON
 endif
 
-cmake_options += -DENABLE_UNIT_TESTS=OFF
+ifneq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
+  cmake_options += -DENABLE_UNIT_TESTS=OFF
+endif
 
 override_dh_auto_configure:
 	dh_auto_configure -- $(cmake_options)
@@ -56,7 +58,9 @@ override_dh_shlibdeps:
 
 override_dh_auto_test:
 ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
-	make -C obj-$(DEB_HOST_GNU_TYPE) check-headless
+	# Only the tests that need no display
+	dh_auto_build -- tests-xless tests-dbus test-gtest-service
+	$(MAKE) -C obj-$(DEB_HOST_GNU_TYPE) check-xless check-dbus
 endif
 
 %:

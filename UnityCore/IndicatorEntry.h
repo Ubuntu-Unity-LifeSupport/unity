@@ -21,6 +21,7 @@
 #ifndef UNITY_INDICATOR_ENTRY_H
 #define UNITY_INDICATOR_ENTRY_H
 
+#include <cstdint>
 #include <iosfwd>
 #include <unordered_map>
 #include <vector>

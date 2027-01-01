@@ -306,7 +306,8 @@ add_subdirectory(guides)
 add_subdirectory(gnome)
 
 if (ENABLE_UNIT_TESTS)
-  add_subdirectory(tests)
+  # Built by the check targets and by "make tests"
+  add_subdirectory(tests EXCLUDE_FROM_ALL)
 else (ENABLE_UNIT_TESTS)
   set (MISSING_TESTS_MSG "-- Tests disabled, compile with -DENABLE_UNIT_TESTS=ON")
   add_custom_target (check COMMAND echo ${MISSING_TESTS_MSG})
