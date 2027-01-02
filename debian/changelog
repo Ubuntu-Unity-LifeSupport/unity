@@ -1,3 +1,23 @@
+unity (7.7.1+26.04.20260306-0ubuntu3+unity38) resolute; urgency=medium
+
+  * Launcher: a program can be pinned by dragging it to the launcher again,
+    out of the Dash or as a desktop file out of the file manager. A gap
+    opens between the icons and the program goes there. A desktop file of
+    one's own has to be marked as executable first. Other files can't be
+    dropped on the launcher yet. (UNITY-20261223-011)
+  * Launcher: a drive that could not be mounted, for example after a
+    cancelled password, answers the next click at once. It ignored clicks
+    for half a minute, and the right password then opened a window for
+    every earlier try. (UNITY-20270102-006)
+  * unity-panel-service no longer crashes when a screen reader is in use
+    and a program with an icon in the panel has been closed
+    (UNITY-20270102-002), and doesn't read a removed entry of the panel to
+    close its menu (UNITY-20270102-008).
+  * d/control: unity depends on libnux-4.0-0 of +unity4 or later. With the
+    one before, a drag from a Qt program could pin the wrong program.
+
+ -- Ubuntu Unity Life Support <mihail.rozshko@gmail.com>  Sat, 02 Jan 2027 09:48:35 +0000
+
 unity (7.7.1+26.04.20260306-0ubuntu3+unity37) resolute; urgency=medium
 
   * Launcher: the icons of the trash and of the drives open a window again
