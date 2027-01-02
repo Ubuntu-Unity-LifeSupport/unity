@@ -414,6 +414,7 @@ void PluginAdapter::InitiateScale(std::string const& match, int state)
   {
     terminate_spread.emit();
     _scale_screen->relayoutSlots(CompMatch(match));
+    _spread_state = true;
     initiate_spread.emit();
   }
 }
@@ -1022,6 +1023,11 @@ bool PluginAdapter::ScaleWindowGroup(std::vector<Window> const& windows, int sta
     std::string const& match = MatchStringForXids(windows);
     InitiateScale(match, state);
     _spread_windows_state = IsScaleOpen();
+
+    // The layout has marked the windows already, even if it didn't start
+    if (!_spread_windows_state)
+      terminate_spread.emit();
+
     return _spread_windows_state;
   }
   return false;
