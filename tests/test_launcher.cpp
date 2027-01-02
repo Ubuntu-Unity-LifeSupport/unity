@@ -460,6 +460,16 @@ TEST_F(TestLauncherPress, CancelledDragIsNotAClick)
   EXPECT_EQ(clicks, 0);
 }
 
+TEST_F(TestLauncherPress, AnotherButtonDuringALongPressIsNotAClick)
+{
+  PressForLong();
+  launcher_->RecvMouseUp(center.x, center.y, NUX_EVENT_BUTTON2_UP, 0);
+  EXPECT_EQ(clicks, 0);
+
+  Release();
+  EXPECT_EQ(clicks, 0);
+}
+
 TEST_F(TestLauncherPress, ReleaseOverAnotherIconIsNotAClick)
 {
   PressForLong();

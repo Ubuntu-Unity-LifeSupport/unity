@@ -2667,6 +2667,7 @@ void Launcher::MouseUpLogic(int x, int y, unsigned long button_flags, unsigned l
   // A long press starts a drag, but without moving it's just a slow click. Once
   // the dragged icon isn't painted in its place, there's nothing at the pointer.
   bool slow_click = GetActionState() == ACTION_DRAG_ICON && !mouse_dragged_ &&
+                    nux::GetEventButton(button_flags) == 1 &&
                     (!launcher_icon || launcher_icon == icon_mouse_down_);
 
   if (icon_mouse_down_ && (icon_mouse_down_ == launcher_icon || slow_click))
