@@ -947,6 +947,113 @@ TEST_F(TestLauncherController, AddDevices)
   EXPECT_TRUE(lc.Impl()->GetIconByUri(device_icon2->RemoteUri()).IsValid());
 }
 
+TEST_F(TestLauncherController, SavingKeepsMissingFavorites)
+{
+  auto one = FavoriteStore::URI_PREFIX_APP + app::UBUNTU_ONE, two = FavoriteStore::URI_PREFIX_APP + app::SW_CENTER,
+       three = FavoriteStore::URI_PREFIX_APP + app::UPDATE_MANAGER;
+  std::string first = "application://a.desktop", app = "application:///not/there/b.desktop",
+              file = "file:///not/there/c.desktop", device = "device://gone";
+
+  FavoriteList favs = { first, one, app, file, two, three, places::APPS_URI, places::DEVICES_URI, device };
+  favorite_store.SetFavorites(favs);
+  lc.Impl()->SaveIconsOrder();
+  EXPECT_EQ(favorite_store.GetFavorites(), favs);
+
+  // They follow the icon that they were next to
+  lc.Impl()->model_->ReorderAfter(lc.Impl()->GetIconByUri(one), lc.Impl()->GetIconByUri(two));
+  lc.Impl()->SaveIconsOrder();
+  favs = { first, two, one, app, file, three, places::APPS_URI, places::DEVICES_URI, device };
+  EXPECT_EQ(favorite_store.GetFavorites(), favs);
+
+  // What the user takes out goes, and only that
+  lc.Impl()->GetIconByUri(one)->UnStick();
+  lc.Impl()->SaveIconsOrder();
+  favs.remove(one);
+  EXPECT_EQ(favorite_store.GetFavorites(), favs);
+}
+
+TEST_F(TestLauncherController, MissingFavoriteAddedFromOutside)
+{
+  std::string const missing = "device://not-there";
+  int size = lc.Impl()->model_->Size();
+  favorite_store.AddFavorite(missing, 1);
+  auto favs = favorite_store.GetFavorites();
+
+  for (bool before : {true, false})
+    favorite_store.favorite_added.emit(missing, favs.front(), before);
+
+  EXPECT_EQ(lc.Impl()->model_->Size(), size);
+  lc.Impl()->SaveIconsOrder();
+  EXPECT_EQ(favorite_store.GetFavorites(), favs);
+}
+
+TEST_F(TestLauncherController, SavingDropsAnotherFavoriteOfTheSameApplication)
+{
+  auto favs = favorite_store.GetFavorites();
+  favorite_store.AddFavorite(FavoriteStore::URI_PREFIX_FILE + app::UBUNTU_ONE, 1);
+  lc.Impl()->SaveIconsOrder();
+  EXPECT_EQ(favorite_store.GetFavorites(), favs);
+}
+
+TEST_F(TestLauncherController, UnstickRemovesEveryFavoriteOfTheApplication)
+{
+  auto uri = FavoriteStore::URI_PREFIX_APP + app::UBUNTU_ONE;
+  auto favs = favorite_store.GetFavorites();
+  favs.remove(uri);
+  favorite_store.AddFavorite(FavoriteStore::URI_PREFIX_FILE + app::UBUNTU_ONE, 2);
+  favorite_store.AddFavorite(uri, 3);
+
+  lc.Impl()->GetIconByUri(uri)->UnStick();
+  lc.Impl()->SaveIconsOrder();
+  EXPECT_EQ(favorite_store.GetFavorites(), favs);
+}
+
+TEST_F(TestLauncherController, DeviceThatComesBackAtOnceKeepsItsPlace)
+{
+  MockVolumeLauncherIcon::Ptr old(new MockVolumeLauncherIcon()), icon(new MockVolumeLauncherIcon());
+  ON_CALL(*icon->volume_, GetIdentifier()).WillByDefault(Return(old->uuid_));
+  favorite_store.AddFavorite(old->RemoteUri(), 1);
+  auto favs = favorite_store.GetFavorites();
+
+  lc.Impl()->OnDeviceIconAdded(old);
+  old->removed = true;
+  lc.Impl()->SaveIconsOrder();
+  EXPECT_EQ(favorite_store.GetFavorites(), favs);
+
+  lc.Impl()->OnDeviceIconAdded(icon);
+  EXPECT_EQ(lc.Impl()->GetIconByUri(old->RemoteUri()), AbstractLauncherIcon::Ptr(icon));
+  lc.Impl()->SaveIconsOrder();
+  EXPECT_EQ(favorite_store.GetFavorites(), favs);
+}
+
+TEST_F(TestLauncherController, MissingFavoriteIsStickyWhenItStarts)
+{
+  auto uri = FavoriteStore::URI_PREFIX_APP + app::BZR_HANDLE_PATCH;
+  favorite_store.AddFavorite(uri, 1);
+  auto favs = favorite_store.GetFavorites();
+
+  lc.Impl()->OnApplicationStarted(std::make_shared<MockApplication::Nice>(app::BZR_HANDLE_PATCH));
+
+  auto const& icon = lc.Impl()->GetIconByUri(uri);
+  ASSERT_TRUE(icon.IsValid());
+  EXPECT_TRUE(icon->IsSticky());
+  lc.Impl()->SaveIconsOrder();
+  EXPECT_EQ(favorite_store.GetFavorites(), favs);
+}
+
+TEST_F(TestLauncherController, MissingFavoriteDeviceIsStickyWhenItIsAdded)
+{
+  MockVolumeLauncherIcon::Ptr icon(new MockVolumeLauncherIcon());
+  favorite_store.AddFavorite(icon->RemoteUri(), 1);
+  auto favs = favorite_store.GetFavorites();
+
+  lc.Impl()->OnDeviceIconAdded(icon);
+
+  EXPECT_TRUE(icon->IsSticky());
+  lc.Impl()->SaveIconsOrder();
+  EXPECT_EQ(favorite_store.GetFavorites(), favs);
+}
+
 TEST_F(TestLauncherController, MigrateFavorites)
 {
   favorite_store.SetFavorites({"old_file.desktop"});
@@ -1447,8 +1554,11 @@ TEST_F(TestLauncherController, SaveIconsOrderTriesToKeepIconProvidersOrder)
 
   auto it = favorite_store.GetFavorites().begin();
 
+  ASSERT_EQ(*it, FavoriteStore::URI_PREFIX_APP + "foo.desktop"); ++it;
   ASSERT_EQ(*it, places::DEVICES_URI); ++it;
+  ASSERT_EQ(*it, FavoriteStore::URI_PREFIX_APP + "bar.desktop"); ++it;
   ASSERT_EQ(*it, places::APPS_URI); ++it;
+  ASSERT_EQ(*it, FavoriteStore::URI_PREFIX_APP + "foobar.desktop"); ++it;
   ASSERT_EQ(*it, sticky_app->RemoteUri()); ++it;
   ASSERT_EQ(*it, sticky_device->RemoteUri()); ++it;
   ASSERT_EQ(it, favorite_store.GetFavorites().end());

@@ -440,6 +440,50 @@ void Controller::Impl::AddFavoriteKeepingOldPosition(FavoriteList& icons, std::s
   icons.insert(icons_it.base(), icon_uri);
 }
 
+std::string Controller::Impl::GetDesktopPathByUri(std::string const& icon_uri) const
+{
+  std::string desktop_id;
+
+  for (auto const& prefix : {FavoriteStore::URI_PREFIX_APP, FavoriteStore::URI_PREFIX_FILE})
+  {
+    if (icon_uri.find(prefix) == 0)
+      desktop_id = icon_uri.substr(prefix.size());
+  }
+
+  return DesktopUtilities::GetDesktopPathById(desktop_id);
+}
+
+void Controller::Impl::RemoveFavorites(std::string const& icon_uri)
+{
+  auto const& path = GetDesktopPathByUri(icon_uri);
+  auto const favorites = FavoriteStore::Instance().GetFavorites();
+
+  // The same application may be there twice, or not by the uri of its icon
+  for (auto const& favorite : favorites)
+  {
+    if (favorite == icon_uri || (!path.empty() && GetDesktopPathByUri(favorite) == path))
+      FavoriteStore::Instance().RemoveFavorite(favorite);
+  }
+}
+
+bool Controller::Impl::IsStickyAsAnother(std::string const& icon_uri) const
+{
+  auto const& path = GetDesktopPathByUri(icon_uri);
+
+  return !path.empty() && std::any_of(model_->begin(), model_->end(), [&path] (AbstractLauncherIcon::Ptr const& icon) {
+    return icon->IsSticky() && icon->DesktopFile() == path;
+  });
+}
+
+void Controller::Impl::StickIfFavorite(AbstractLauncherIcon::Ptr const& icon)
+{
+  if (!FavoriteStore::Instance().IsFavorite(icon->RemoteUri()))
+    return;
+
+  icon->Stick(false);
+  ResetIconPriorities();
+}
+
 void Controller::Impl::SaveIconsOrder()
 {
   FavoriteList icons;
@@ -448,6 +492,9 @@ void Controller::Impl::SaveIconsOrder()
 
   for (auto const& icon : *model_)
   {
+    if (icon->removed())
+      continue;
+
     if (!icon->IsSticky())
     {
       if (!icon->IsVisible())
@@ -479,6 +526,13 @@ void Controller::Impl::SaveIconsOrder()
 
   if (!found_first_device)
     AddFavoriteKeepingOldPosition(icons, local::DEVICES_URI);
+
+  // Those that are missing now stay, only the user takes an icon out
+  for (auto const& favorite : FavoriteStore::Instance().GetFavorites())
+  {
+    if (std::find(icons.begin(), icons.end(), favorite) == icons.end() && !IsStickyAsAnother(favorite))
+      AddFavoriteKeepingOldPosition(icons, favorite);
+  }
 
   FavoriteStore::Instance().SetFavorites(icons);
 }
@@ -785,7 +839,7 @@ void Controller::Impl::RegisterIcon(AbstractLauncherIcon::Ptr const& icon, int p
 
   auto uri_ptr = std::make_shared<std::string>(icon_uri);
   icon->position_forgot.connect([this, uri_ptr] {
-    FavoriteStore::Instance().RemoveFavorite(*uri_ptr);
+    RemoveFavorites(*uri_ptr);
   });
 
   icon->uri_changed.connect([this, uri_ptr] (std::string const& new_uri) {
@@ -818,11 +872,13 @@ void Controller::Impl::OnApplicationStarted(ApplicationPtr const& app)
 
   AbstractLauncherIcon::Ptr icon(CreateAppLauncherIcon(app));
   RegisterIcon(icon, GetLastIconPriority<ApplicationLauncherIcon>(local::RUNNING_APPS_URI));
+  StickIfFavorite(icon);
 }
 
 void Controller::Impl::OnDeviceIconAdded(AbstractLauncherIcon::Ptr const& icon)
 {
   RegisterIcon(icon, GetLastIconPriority<VolumeLauncherIcon>(local::DEVICES_URI));
+  StickIfFavorite(icon);
 }
 
 AbstractLauncherIcon::Ptr Controller::Impl::CreateFavoriteIcon(std::string const& icon_uri, bool emit_signal)
@@ -862,15 +918,7 @@ AbstractLauncherIcon::Ptr Controller::Impl::CreateFavoriteIcon(std::string const
       [&icon_uri](AbstractLauncherIcon::Ptr const& i) { return (i->RemoteUri() == icon_uri); });
 
     if (icon == devices.end())
-    {
-      // Using an idle to remove the favorite, not to erase while iterating
-      sources_.AddIdle([this, icon_uri] {
-        FavoriteStore::Instance().RemoveFavorite(icon_uri);
-        return false;
-      });
-
       return result;
-    }
 
     result = *icon;
   }
@@ -895,7 +943,7 @@ AbstractLauncherIcon::Ptr Controller::Impl::GetIconByUri(std::string const& icon
     return AbstractLauncherIcon::Ptr();
 
   auto const& icon = std::find_if(model_->begin(), model_->end(),
-    [&icon_uri](AbstractLauncherIcon::Ptr const& i) { return (i->RemoteUri() == icon_uri); });
+    [&icon_uri](AbstractLauncherIcon::Ptr const& i) { return (!i->removed() && i->RemoteUri() == icon_uri); });
 
   if (icon != model_->end())
   {

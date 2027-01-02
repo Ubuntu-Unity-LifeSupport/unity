@@ -58,6 +58,10 @@ public:
   Launcher* CreateLauncher();
 
   void SaveIconsOrder();
+  std::string GetDesktopPathByUri(std::string const& icon_uri) const;
+  void RemoveFavorites(std::string const& icon_uri);
+  bool IsStickyAsAnother(std::string const& icon_uri) const;
+  void StickIfFavorite(AbstractLauncherIcon::Ptr const& icon);
   void SortAndUpdate();
 
   nux::ObjectPtr<Launcher> CurrentLauncher();
