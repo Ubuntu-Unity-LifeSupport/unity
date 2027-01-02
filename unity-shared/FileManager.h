@@ -53,7 +53,8 @@ public:
   virtual std::string LocationForWindow(ApplicationWindowPtr const&) const = 0;
 
   // Whether WindowsForLocation() can find a window. If not, locations_changed
-  // is emitted when the window of an opened location is there.
+  // is emitted when the window of an opened location is there, and when
+  // EmptyTrash() has been passed on.
   virtual bool KnowsWindows() const { return true; }
 
   sigc::signal<void> locations_changed;

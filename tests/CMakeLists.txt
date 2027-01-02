@@ -254,6 +254,7 @@ if (GMOCK_LIB AND
   add_unity_test_xless (action-handle)
   add_unity_test_xless (animation-utils)
   add_unity_test_xless (app-launch-context)
+  add_unity_test_xless (call-when-ready)
   add_unity_test_xless (connection-manager)
   add_unity_test_xless (delta-tracker)
   add_unity_test_xless (desktop-application-subject)

@@ -23,6 +23,7 @@ set (UNITY_SHARED_SOURCES
      BGHash.cpp
      CoverArt.cpp
      BackgroundEffectHelper.cpp
+     CallWhenReady.cpp
      DashStyle.cpp
      DebugDBusInterface.cpp
      DecorationStyle.cpp

@@ -105,6 +105,10 @@ AbstractLauncherIcon::MenuItemsVector TrashLauncherIcon::GetMenus()
   dbusmenu_menuitem_property_set_bool(menu_item, DBUSMENU_MENUITEM_PROP_VISIBLE, true);
   glib_signals_.Add<void, DbusmenuMenuitem*, unsigned>(menu_item, DBUSMENU_MENUITEM_SIGNAL_ITEM_ACTIVATED,
   [this] (DbusmenuMenuitem*, unsigned timestamp) {
+    // Ends in UpdateStorageWindows()
+    if (!file_manager_->KnowsWindows())
+      SetQuirk(Quirk::STARTING, true);
+
     file_manager_->EmptyTrash(timestamp);
   });
 

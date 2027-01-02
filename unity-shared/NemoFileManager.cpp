@@ -19,6 +19,7 @@
 
 #include "NemoFileManager.h"
 #include "AppLaunchContext.h"
+#include "CallWhenReady.h"
 #include <NuxCore/Logger.h>
 #include <UnityCore/DesktopUtilities.h>
 #include <UnityCore/GLibDBusProxy.h>
@@ -41,7 +42,9 @@ const std::string FILE_SCHEMA = "file://";
 const std::string NEMO_DESKTOP_ID = "nemo.desktop";
 const std::string NEMO_NAME = "org.Nemo";
 const std::string NEMO_FILE_OPS_PATH = "/org/Nemo";
+const std::string NEMO_FILE_OPS_INTERFACE = "org.Nemo.FileOperations";
 
+const unsigned NEMO_READY_TIMEOUT_MS = 15000;
 const unsigned WINDOW_TIMEOUT_SECONDS = 30;
 }
 
@@ -49,8 +52,10 @@ struct NemoFileManager::Impl : sigc::trackable
 {
   Impl(NemoFileManager* parent)
     : parent_(parent)
+    , empty_trash_(NEMO_NAME, NEMO_FILE_OPS_PATH, NEMO_FILE_OPS_INTERFACE, NEMO_READY_TIMEOUT_MS)
   {
     ApplicationManager::Default().window_opened.connect(sigc::mem_fun(this, &Impl::OnWindowOpened));
+    empty_trash_.finished.connect([this] { parent_->locations_changed.emit(); });
   }
 
   void ExpectWindow()
@@ -85,11 +90,12 @@ struct NemoFileManager::Impl : sigc::trackable
   {
     auto flags = static_cast<GDBusProxyFlags>(G_DBUS_PROXY_FLAGS_DO_NOT_LOAD_PROPERTIES|G_DBUS_PROXY_FLAGS_DO_NOT_CONNECT_SIGNALS);
     return std::make_shared<glib::DBusProxy>(NEMO_NAME, NEMO_FILE_OPS_PATH,
-                                             "org.Nemo.FileOperations",
+                                             NEMO_FILE_OPS_INTERFACE,
                                              G_BUS_TYPE_SESSION, flags);
   }
 
   NemoFileManager* parent_;
+  CallWhenReady empty_trash_;
   std::string expected_id_;
   glib::Source::UniquePtr window_timeout_;
 };
@@ -108,7 +114,7 @@ NemoFileManager::NemoFileManager()
 NemoFileManager::~NemoFileManager()
 {}
 
-void Activate(uint64_t timestamp)
+bool Activate(uint64_t timestamp)
 {
   glib::Cancellable cancellable;
   glib::Object<GAppInfo> app_info(G_APP_INFO (g_desktop_app_info_new(NEMO_DESKTOP_ID.c_str())));
@@ -138,6 +144,8 @@ void Activate(uint64_t timestamp)
       proxy->CallBegin("Activate", param, [proxy] (GVariant*, glib::Error const&) {});
     }
   }
+
+  return static_cast<bool>(app_info);
 }
 
 void NemoFileManager::Open(std::string const& uri, uint64_t timestamp)
@@ -181,11 +189,14 @@ bool NemoFileManager::TrashFile(std::string const& uri)
 
 void NemoFileManager::EmptyTrash(uint64_t timestamp, Window parent_xid)
 {
-  auto const& proxy = impl_->NemoOperationsProxy();
+  // Nemo asks the user, unless told not to: it must not get this late or twice.
+  if (impl_->empty_trash_.IsWaiting())
+    return;
 
-  // Passing the proxy to the lambda we ensure that it will be destroyed when needed
-  Activate(timestamp);
-  proxy->CallBegin("EmptyTrash", nullptr, [proxy] (GVariant*, glib::Error const&) {});
+  if (Activate(timestamp))
+    impl_->empty_trash_.Call("EmptyTrash");
+  else
+    locations_changed.emit();
 }
 
 void NemoFileManager::CopyFiles(std::set<std::string> const& uris, std::string const& dest, uint64_t timestamp, Window parent_xid)

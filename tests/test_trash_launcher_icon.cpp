@@ -244,4 +244,19 @@ TEST_F(TestTrashLauncherIcon, StartingStaysWithKnownWindows)
   EXPECT_TRUE(icon.GetQuirk(AbstractLauncherIcon::Quirk::STARTING));
 }
 
+TEST_F(TestTrashLauncherIcon, StartingWhileEmptyTrashWaits)
+{
+  auto empty_trash = icon.Menus().front();
+
+  dbusmenu_menuitem_handle_event(empty_trash, DBUSMENU_MENUITEM_EVENT_ACTIVATED, nullptr, 0);
+  EXPECT_FALSE(icon.GetQuirk(AbstractLauncherIcon::Quirk::STARTING));
+
+  ON_CALL(*fm_, KnowsWindows()).WillByDefault(Return(false));
+  dbusmenu_menuitem_handle_event(empty_trash, DBUSMENU_MENUITEM_EVENT_ACTIVATED, nullptr, 0);
+  EXPECT_TRUE(icon.GetQuirk(AbstractLauncherIcon::Quirk::STARTING));
+
+  fm_->locations_changed.emit();
+  EXPECT_FALSE(icon.GetQuirk(AbstractLauncherIcon::Quirk::STARTING));
+}
+
 }
