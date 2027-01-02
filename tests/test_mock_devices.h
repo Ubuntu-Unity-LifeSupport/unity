@@ -93,6 +93,7 @@ struct MockVolume : Volume
 
   MOCK_METHOD0(Eject, void());
   MOCK_METHOD0(Mount, void());
+  MOCK_METHOD1(RaiseMountQuestion, void(uint64_t));
   MOCK_METHOD0(StopDrive, void(void));
   MOCK_METHOD0(Unmount, void(void));
 };

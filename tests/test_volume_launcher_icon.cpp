@@ -792,4 +792,23 @@ TEST_F(TestVolumeLauncherIcon, MountsAndOpensOnceWhileMounting)
   volume_->mounted.emit();
 }
 
+TEST_F(TestVolumeLauncherIcon, PressBringsTheQuestionToTheFront)
+{
+  ON_CALL(*volume_, IsMounted()).WillByDefault(Return(false));
+  ON_CALL(*volume_, Mount()).WillByDefault(Return());
+  EXPECT_CALL(*volume_, Mount()).Times(1);
+  EXPECT_CALL(*volume_, RaiseMountQuestion(_)).Times(0);
+
+  icon_->Activate(ActionArg(ActionArg::Source::LAUNCHER, 0, 1, 0, 0));
+  volume_->mount_question.emit();
+  EXPECT_FALSE(icon_->GetQuirk(AbstractLauncherIcon::Quirk::STARTING, 0));
+
+  for (unsigned long timestamp : {2, 3})
+  {
+    EXPECT_CALL(*volume_, RaiseMountQuestion(timestamp)).Times(1);
+    icon_->Activate(ActionArg(ActionArg::Source::LAUNCHER, 0, timestamp, 0, 0));
+    EXPECT_FALSE(icon_->GetQuirk(AbstractLauncherIcon::Quirk::STARTING, 0));
+  }
+}
+
 }
