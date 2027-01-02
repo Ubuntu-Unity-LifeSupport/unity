@@ -45,6 +45,7 @@ set (LAUNCHER_SOURCES
      LauncherModel.cpp
      LauncherOptions.cpp
      MockLauncherIcon.cpp
+     PinnablePath.cpp
      QuicklistManager.cpp
      QuicklistMenuItem.cpp
      QuicklistMenuItemCheckmark.cpp

@@ -288,6 +288,7 @@ if (GMOCK_LIB AND
   add_unity_test_xless (launcher-options)
   add_unity_test_xless (layout-system)
   add_unity_test_xless (model-iterator)
+  add_unity_test_xless (pinnable-path)
   add_unity_test_xless (raw-pixel)
   add_unity_test_xless (scope-data)
   add_unity_test_xless (time-util)

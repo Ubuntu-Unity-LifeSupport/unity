@@ -32,7 +32,12 @@ void DndData::Fill(const char* uris)
 {
   Reset();
 
-  const char* pch = strtok (const_cast<char*>(uris), "\r\n");
+  if (!uris)
+    return;
+
+  // strtok writes into the string, which is not ours
+  std::string data(uris);
+  const char* pch = strtok (&data[0], "\r\n");
   while (pch)
   {
     glib::String content_type(g_content_type_guess(pch,
