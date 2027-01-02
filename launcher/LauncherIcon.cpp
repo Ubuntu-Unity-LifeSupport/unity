@@ -482,6 +482,10 @@ void LauncherIcon::ShowTooltip()
   if (!tooltip_enabled || tooltip_text().empty() || (_quicklist && _quicklist->IsVisible()))
     return;
 
+  // The pointer has left the icon before the tooltip was due
+  if (_last_monitor < 0)
+    return;
+
   if (!_tooltip)
     LoadTooltip();
 

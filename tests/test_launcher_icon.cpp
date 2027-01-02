@@ -460,6 +460,22 @@ TEST_F(TestLauncherIcon, TooltipVisibilityDisabled)
   EXPECT_FALSE(tooltip_shown);
 }
 
+TEST_F(TestLauncherIcon, TooltipVisibilityAfterMouseLeave)
+{
+  bool tooltip_shown = false;
+  icon.tooltip_text = "Unity";
+  icon.tooltip_visible.connect([&tooltip_shown] (nux::ObjectPtr<nux::View>) {tooltip_shown = true;});
+
+  icon.mouse_enter.emit(0);
+  icon.mouse_leave.emit(0);
+  icon.ShowTooltip();
+  EXPECT_FALSE(tooltip_shown);
+
+  icon.mouse_enter.emit(0);
+  icon.ShowTooltip();
+  EXPECT_TRUE(tooltip_shown);
+}
+
 TEST_F(TestLauncherIcon, ResetCentersAllMonitors)
 {
   for (unsigned i = 0; i < monitors::MAX; ++i)
