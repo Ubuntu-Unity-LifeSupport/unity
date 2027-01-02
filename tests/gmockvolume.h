@@ -46,6 +46,10 @@ struct _GMockVolume {
   char *label;
   GMount *mount;
   gboolean last_mount_had_mount_op;
+  gboolean hold_mount;
+  gboolean mount_fails;
+  GAsyncReadyCallback mount_callback;
+  gpointer mount_data;
 };
 
 struct _GMockVolumeClass {
@@ -61,6 +65,10 @@ void          g_mock_volume_set_icon  (GMockVolume *volume, GIcon *icon);
 void          g_mock_volume_set_label  (GMockVolume *volume, const char *label);
 void          g_mock_volume_set_uuid  (GMockVolume *volume, const char *uuid);
 void          g_mock_volume_set_mount (GMockVolume *volume, GMount *mount);
+
+/* The mounting is answered by g_mock_volume_answer_mount */
+void          g_mock_volume_hold_mount (GMockVolume *volume);
+void          g_mock_volume_answer_mount (GMockVolume *volume, gboolean success);
 
 gboolean      g_mock_volume_last_mount_had_mount_operation (GMockVolume *volume);
 

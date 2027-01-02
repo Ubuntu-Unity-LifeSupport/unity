@@ -52,6 +52,7 @@ public:
     , devices_settings_(devices_settings)
     , notification_(notification)
     , file_manager_(parent_->file_manager_)
+    , opening_(false)
   {
     UpdateIcon();
     UpdateVisibility();
@@ -89,6 +90,8 @@ public:
   {
     connections_.Add(volume_->changed.connect([this] { UpdateIcon(); }));
     connections_.Add(volume_->removed.connect(sigc::mem_fun(this, &Impl::OnVolumeRemoved)));
+    connections_.Add(volume_->mounted.connect(sigc::mem_fun(this, &Impl::OnMounted)));
+    connections_.Add(volume_->mount_failed.connect(sigc::mem_fun(this, &Impl::OnMountFailed)));
     connections_.Add(devices_settings_->changed.connect([this] { UpdateVisibility(); }));
     connections_.Add(parent_->windows_changed.connect([this] (int) { UpdateVisibility(); }));
   }
@@ -131,24 +134,46 @@ public:
 
   void DoActionWhenMounted(std::function<void()> const& callback)
   {
-    if (!volume_->IsMounted())
-    {
-      auto conn = std::make_shared<sigc::connection>();
-      *conn = volume_->mounted.connect([this, conn, callback] {
-        callback();
-        conn->disconnect();
-      });
-      connections_.Add(*conn);
-      volume_->Mount();
-    }
-    else
+    if (volume_->IsMounted())
     {
       callback();
+      return;
     }
+
+    when_mounted_.push_back(callback);
+
+    // Mounting may ask for a password, once is enough
+    if (when_mounted_.size() == 1)
+      volume_->Mount();
+  }
+
+  void OnMounted()
+  {
+    std::vector<std::function<void()>> actions;
+    actions.swap(when_mounted_);
+    opening_ = false;
+
+    for (auto const& action : actions)
+      action();
+  }
+
+  void OnMountFailed()
+  {
+    when_mounted_.clear();
+    opening_ = false;
+    parent_->EndStarting();
   }
 
   void OpenInFileManager(uint64_t timestamp)
   {
+    if (!volume_->IsMounted())
+    {
+      if (opening_)
+        return;
+
+      opening_ = true;
+    }
+
     DoActionWhenMounted([this, timestamp] {
       file_manager_->Open(volume_->GetUri(), timestamp);
     });
@@ -398,6 +423,8 @@ public:
   DevicesSettings::Ptr devices_settings_;
   DeviceNotificationDisplay::Ptr notification_;
   FileManager::Ptr file_manager_;
+  std::vector<std::function<void()>> when_mounted_;
+  bool opening_;
   connection::Manager connections_;
 };
 

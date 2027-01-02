@@ -69,11 +69,16 @@ void StorageLauncherIcon::UpdateStorageWindows()
   else if (!file_manager_->KnowsWindows())
   {
     // The icon never gets RUNNING, which would end this
-    SetQuirk(Quirk::STARTING, false);
-    SkipQuirkAnimation(Quirk::STARTING);
+    EndStarting();
   }
 
   EnsureWindowsLocation();
+}
+
+void StorageLauncherIcon::EndStarting()
+{
+  SetQuirk(Quirk::STARTING, false);
+  SkipQuirkAnimation(Quirk::STARTING);
 }
 
 WindowList StorageLauncherIcon::GetManagedWindows() const

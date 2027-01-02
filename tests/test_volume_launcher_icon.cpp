@@ -746,4 +746,50 @@ TEST_F(TestVolumeLauncherIcon, StartingEndsWithUnknownWindows)
   }
 }
 
+TEST_F(TestVolumeLauncherIcon, StartingEndsWhenMountingFails)
+{
+  ON_CALL(*volume_, IsMounted()).WillByDefault(Return(false));
+  ON_CALL(*volume_, Mount()).WillByDefault(Return());
+  EXPECT_CALL(*volume_, Mount()).Times(2);
+  EXPECT_CALL(*file_manager_, Open(_, _)).Times(0);
+
+  for (int i = 0; i < 2; ++i)
+  {
+    icon_->Activate(ActionArg(ActionArg::Source::LAUNCHER, 0, 0, 0, 0));
+    EXPECT_TRUE(icon_->GetQuirk(AbstractLauncherIcon::Quirk::STARTING, 0));
+
+    volume_->mount_failed.emit();
+    EXPECT_FALSE(icon_->GetQuirk(AbstractLauncherIcon::Quirk::STARTING, 0));
+  }
+}
+
+TEST_F(TestVolumeLauncherIcon, OpensOnceAfterFailedMounts)
+{
+  ON_CALL(*volume_, IsMounted()).WillByDefault(Return(false));
+  ON_CALL(*volume_, Mount()).WillByDefault(Return());
+  EXPECT_CALL(*file_manager_, Open(_, _)).Times(1);
+
+  for (int i = 0; i < 2; ++i)
+  {
+    icon_->Activate(ActionArg(ActionArg::Source::LAUNCHER, 0, 0, 0, 0));
+    volume_->mount_failed.emit();
+  }
+
+  icon_->Activate(ActionArg(ActionArg::Source::LAUNCHER, 0, 0, 0, 0));
+  volume_->mounted.emit();
+}
+
+TEST_F(TestVolumeLauncherIcon, MountsAndOpensOnceWhileMounting)
+{
+  ON_CALL(*volume_, IsMounted()).WillByDefault(Return(false));
+  ON_CALL(*volume_, Mount()).WillByDefault(Return());
+  EXPECT_CALL(*volume_, Mount()).Times(1);
+  EXPECT_CALL(*file_manager_, Open(_, _)).Times(1);
+
+  for (int i = 0; i < 2; ++i)
+    dbusmenu_menuitem_handle_event(GetMenuItemAtIndex(0), DBUSMENU_MENUITEM_EVENT_ACTIVATED, nullptr, 0);
+
+  volume_->mounted.emit();
+}
+
 }

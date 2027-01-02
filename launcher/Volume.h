@@ -59,6 +59,7 @@ public:
   sigc::signal<void> changed;
   sigc::signal<void> removed;
   sigc::signal<void> mounted;
+  sigc::signal<void> mount_failed;
   sigc::signal<void> unmounted;
   sigc::signal<void> ejected;
   sigc::signal<void> stopped;

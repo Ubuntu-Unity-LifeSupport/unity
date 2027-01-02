@@ -115,6 +115,43 @@ TEST_F(TestVolumeImp, Mount)
   EXPECT_TRUE(mounted);
 }
 
+TEST_F(TestVolumeImp, MountFailed)
+{
+  int mounted = 0, failed = 0;
+  volume_->mounted.connect([&mounted] { ++mounted; });
+  volume_->mount_failed.connect([&failed] { ++failed; });
+  g_mock_volume_hold_mount(gvolume_);
+
+  volume_->Mount();
+  EXPECT_EQ(failed, 0);
+
+  g_mock_volume_answer_mount(gvolume_, FALSE);
+  EXPECT_EQ(failed, 1);
+  EXPECT_EQ(mounted, 0);
+
+  volume_->Mount();
+  g_mock_volume_answer_mount(gvolume_, TRUE);
+  EXPECT_EQ(failed, 1);
+  EXPECT_EQ(mounted, 1);
+}
+
+TEST_F(TestVolumeImp, GoneBeforeTheMountIsAnswered)
+{
+  for (bool success : {false, true})
+  {
+    bool called = false;
+    auto volume = std::make_shared<launcher::VolumeImp>(glib::object_cast<GVolume>(gvolume_));
+    volume->mounted.connect([&called] { called = true; });
+    volume->mount_failed.connect([&called] { called = true; });
+    g_mock_volume_hold_mount(gvolume_);
+
+    volume->Mount();
+    volume.reset();
+    g_mock_volume_answer_mount(gvolume_, success);
+    EXPECT_FALSE(called);
+  }
+}
+
 TEST_F(TestVolumeImp, ChangedSignal)
 {
   bool callback_called = false;

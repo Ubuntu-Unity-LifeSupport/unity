@@ -35,6 +35,7 @@ public:
 
 protected:
   void UpdateStorageWindows();
+  void EndStarting();
   WindowList GetManagedWindows() const override;
   virtual WindowList GetStorageWindows() const = 0;
 

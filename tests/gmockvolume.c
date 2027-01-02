@@ -96,6 +96,10 @@ g_mock_volume_init (GMockVolume *mock_volume)
   mock_volume->uuid = g_strdup_printf("%u", uuid);
   mock_volume->mount = NULL;
   mock_volume->last_mount_had_mount_op = FALSE;
+  mock_volume->hold_mount = FALSE;
+  mock_volume->mount_fails = FALSE;
+  mock_volume->mount_callback = NULL;
+  mock_volume->mount_data = NULL;
 }
 
 GMockVolume *
@@ -231,6 +235,14 @@ g_mock_volume_mount (GVolume            *volume,
   GMockVolume *mock_volume = G_MOCK_VOLUME(volume);
 
   mock_volume->last_mount_had_mount_op = (mount_operation != NULL);
+
+  if (mock_volume->hold_mount)
+  {
+    mock_volume->mount_callback = callback;
+    mock_volume->mount_data = user_data;
+    return;
+  }
+
   g_mock_volume_set_mount(mock_volume, G_MOUNT(g_mock_mount_new()));
 
   callback(G_OBJECT (volume),
@@ -243,7 +255,29 @@ g_mock_volume_mount_finish (GVolume        *volume,
                             GAsyncResult  *result,
                             GError       **error)
 {
-  return TRUE;
+  return !G_MOCK_VOLUME(volume)->mount_fails;
+}
+
+void
+g_mock_volume_hold_mount (GMockVolume *volume)
+{
+  volume->hold_mount = TRUE;
+}
+
+void
+g_mock_volume_answer_mount (GMockVolume *volume, gboolean success)
+{
+  GAsyncReadyCallback callback = volume->mount_callback;
+  GTask *task = g_task_new (G_OBJECT (volume), NULL, NULL, NULL);
+
+  volume->mount_callback = NULL;
+  volume->mount_fails = !success;
+
+  if (success)
+    g_mock_volume_set_mount(volume, G_MOUNT(g_mock_mount_new()));
+
+  callback(G_OBJECT (volume), G_ASYNC_RESULT (task), volume->mount_data);
+  g_object_unref (task);
 }
 
 static void

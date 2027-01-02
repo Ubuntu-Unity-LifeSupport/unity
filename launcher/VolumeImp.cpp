@@ -142,13 +142,28 @@ public:
 
   void Mount()
   {
+    // The volume may be gone when the answer comes, which the cancellable tells
+    struct Request
+    {
+      Impl* self;
+      glib::Object<GCancellable> cancellable;
+    };
+
     glib::Object<GMountOperation> mount_op(gtk_mount_operation_new(nullptr));
 
     g_volume_mount(volume_, G_MOUNT_MOUNT_NONE, mount_op, cancellable_,
     [] (GObject* object, GAsyncResult* res, gpointer data) {
-      if (g_volume_mount_finish(G_VOLUME(object), res, nullptr))
-        static_cast<Impl*>(data)->parent_->mounted.emit();
-    }, this);
+      std::unique_ptr<Request> request(static_cast<Request*>(data));
+      bool mounted = g_volume_mount_finish(G_VOLUME(object), res, nullptr);
+
+      if (g_cancellable_is_cancelled(request->cancellable))
+        return;
+
+      if (mounted)
+        request->self->parent_->mounted.emit();
+      else
+        request->self->parent_->mount_failed.emit();
+    }, new Request{this, cancellable_.Get()});
   }
 
   std::string GetUri() const
