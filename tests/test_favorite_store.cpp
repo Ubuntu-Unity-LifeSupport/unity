@@ -95,14 +95,18 @@ TEST_F(TestFavoriteStore, ParseFavoriteFromUri)
   EXPECT_EQ(favorite_store.ParseFavoriteFromUri("application://"+VALID_DESKTOP_PATH), "application://"+VALID_DESKTOP_PATH);
   EXPECT_EQ(favorite_store.ParseFavoriteFromUri("file://"+VALID_DESKTOP_PATH), "file://"+VALID_DESKTOP_PATH);
 
+  // Also when there's no such file now
+  EXPECT_EQ(favorite_store.ParseFavoriteFromUri("/path/to/file.desktop"), "application:///path/to/file.desktop");
+  EXPECT_EQ(favorite_store.ParseFavoriteFromUri("application:///path/to/file.desktop"), "application:///path/to/file.desktop");
+  EXPECT_EQ(favorite_store.ParseFavoriteFromUri("file:///path/to/file.desktop"), "file:///path/to/file.desktop");
+
   EXPECT_EQ(favorite_store.ParseFavoriteFromUri("unity://uri"), "unity://uri");
   EXPECT_EQ(favorite_store.ParseFavoriteFromUri("device://uuid"), "device://uuid");
 
   EXPECT_TRUE(favorite_store.ParseFavoriteFromUri("file").empty());
   EXPECT_TRUE(favorite_store.ParseFavoriteFromUri("/path/to/file").empty());
-  EXPECT_TRUE(favorite_store.ParseFavoriteFromUri("/path/to/file.desktop").empty());
-  EXPECT_TRUE(favorite_store.ParseFavoriteFromUri("application:///path/to/file.desktop").empty());
-  EXPECT_TRUE(favorite_store.ParseFavoriteFromUri("file:///path/to/file.desktop").empty());
+  EXPECT_TRUE(favorite_store.ParseFavoriteFromUri("application:///path/to/file").empty());
+  EXPECT_TRUE(favorite_store.ParseFavoriteFromUri("file:///path/to/file").empty());
   EXPECT_TRUE(favorite_store.ParseFavoriteFromUri("file://file.desktop").empty());
   EXPECT_TRUE(favorite_store.ParseFavoriteFromUri("unity://").empty());
   EXPECT_TRUE(favorite_store.ParseFavoriteFromUri("device://").empty());

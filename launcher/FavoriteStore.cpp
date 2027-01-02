@@ -129,19 +129,12 @@ std::string FavoriteStore::ParseFavoriteFromUri(std::string const& uri) const
       }
     }
 
-    if (fav_value[0] == '/' || fav.find(URI_PREFIX_FILE) == 0)
+    if (fav_value[0] == '/' && internal::impl::IsDesktopFilePath(fav_value))
     {
-      if (g_file_test(fav_value.c_str(), G_FILE_TEST_EXISTS))
-      {
-        return fav;
-      }
-      else
-      {
-        LOG_WARNING(logger) << "Unable to load desktop file: " << fav_value;
-        return "";
-      }
+      // The file may be missing only now, as on a drive that is not mounted yet
+      return fav;
     }
-    else
+    else if (fav_value[0] != '/' && fav.find(URI_PREFIX_FILE) != 0)
     {
       // --- PATCH: now returns normalized ID ---
       return URI_PREFIX_APP + fav_value;
