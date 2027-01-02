@@ -22,6 +22,7 @@
 #include <NuxCore/Logger.h>
 #include <UnityCore/DesktopUtilities.h>
 #include <UnityCore/GLibDBusProxy.h>
+#include <UnityCore/GLibSource.h>
 #include <UnityCore/GLibWrapper.h>
 #include <gdk/gdk.h>
 #include <gio/gio.h>
@@ -40,13 +41,44 @@ const std::string FILE_SCHEMA = "file://";
 const std::string NEMO_DESKTOP_ID = "nemo.desktop";
 const std::string NEMO_NAME = "org.Nemo";
 const std::string NEMO_FILE_OPS_PATH = "/org/Nemo";
+
+const unsigned WINDOW_TIMEOUT_SECONDS = 30;
 }
 
-struct NemoFileManager::Impl
+struct NemoFileManager::Impl : sigc::trackable
 {
   Impl(NemoFileManager* parent)
     : parent_(parent)
   {
+    ApplicationManager::Default().window_opened.connect(sigc::mem_fun(this, &Impl::OnWindowOpened));
+  }
+
+  void ExpectWindow()
+  {
+    glib::Object<GAppInfo> directory_app(g_app_info_get_default_for_type("inode/directory", TRUE));
+    expected_id_ = directory_app ? glib::gchar_to_string(g_app_info_get_id(directory_app)) : "";
+
+    window_timeout_.reset(new glib::TimeoutSeconds(WINDOW_TIMEOUT_SECONDS, [this] {
+      StopExpectingWindow();
+      return false;
+    }));
+  }
+
+  void StopExpectingWindow()
+  {
+    window_timeout_.reset();
+    parent_->locations_changed.emit();
+  }
+
+  void OnWindowOpened(ApplicationWindowPtr const& win)
+  {
+    if (!window_timeout_)
+      return;
+
+    auto const& app = win->application();
+
+    if (!app || app->desktop_id() == expected_id_)
+      StopExpectingWindow();
   }
 
   glib::DBusProxy::Ptr NemoOperationsProxy() const
@@ -58,6 +90,8 @@ struct NemoFileManager::Impl
   }
 
   NemoFileManager* parent_;
+  std::string expected_id_;
+  glib::Source::UniquePtr window_timeout_;
 };
 
 
@@ -117,11 +151,13 @@ void NemoFileManager::Open(std::string const& uri, uint64_t timestamp)
   glib::Error error;
   auto context = CreateAppLaunchContext(timestamp);
   auto const& gcontext = glib::object_cast<GAppLaunchContext>(context);
+  impl_->ExpectWindow();
   g_app_info_launch_default_for_uri(uri.c_str(), gcontext, &error);
 
   if (error)
   {
     LOG_ERROR(logger) << "Impossible to open the location: " << error.Message();
+    impl_->StopExpectingWindow();
   }
 }
 
@@ -193,6 +229,11 @@ WindowList NemoFileManager::WindowsForLocation(std::string const& location) cons
 std::string NemoFileManager::LocationForWindow(ApplicationWindowPtr const& win) const
 {
   return std::string();
+}
+
+bool NemoFileManager::KnowsWindows() const
+{
+  return false;
 }
 
 }  // namespace unity

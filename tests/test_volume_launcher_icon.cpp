@@ -729,4 +729,21 @@ TEST_F(TestVolumeLauncherIcon, AcceptDropMounted)
   icon_->AcceptDrop(data);
 }
 
+TEST_F(TestVolumeLauncherIcon, StartingEndsWithUnknownWindows)
+{
+  ON_CALL(*file_manager_, KnowsWindows()).WillByDefault(Return(false));
+  EXPECT_CALL(*file_manager_, Open(_, _)).Times(2);
+
+  // By key, which means all the monitors, and by mouse
+  for (int monitor : {-1, 0})
+  {
+    icon_->Activate(ActionArg(ActionArg::Source::LAUNCHER, 0, 0, 0, monitor));
+    EXPECT_TRUE(icon_->GetQuirk(AbstractLauncherIcon::Quirk::STARTING, 0));
+
+    icon_->Activate(ActionArg(ActionArg::Source::LAUNCHER, 0, 0, 0, monitor));
+    file_manager_->locations_changed.emit();
+    EXPECT_FALSE(icon_->GetQuirk(AbstractLauncherIcon::Quirk::STARTING, 0));
+  }
+}
+
 }

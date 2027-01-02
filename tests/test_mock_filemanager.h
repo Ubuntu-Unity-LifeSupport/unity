@@ -40,11 +40,13 @@ struct MockFileManager : FileManager
                               Window parent_xid));
   MOCK_CONST_METHOD1(WindowsForLocation, WindowList(std::string const&));
   MOCK_CONST_METHOD1(LocationForWindow, std::string(ApplicationWindowPtr const&));
+  MOCK_CONST_METHOD0(KnowsWindows, bool());
 
   MockFileManager()
   {
     using namespace testing;
     ON_CALL(*this, WindowsForLocation(_)).WillByDefault(Return(WindowList()));
+    ON_CALL(*this, KnowsWindows()).WillByDefault(Return(true));
   }
 };
 

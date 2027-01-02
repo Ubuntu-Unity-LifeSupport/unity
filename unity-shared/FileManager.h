@@ -52,6 +52,10 @@ public:
   virtual WindowList WindowsForLocation(std::string const& location) const = 0;
   virtual std::string LocationForWindow(ApplicationWindowPtr const&) const = 0;
 
+  // Whether WindowsForLocation() can find a window. If not, locations_changed
+  // is emitted when the window of an opened location is there.
+  virtual bool KnowsWindows() const { return true; }
+
   sigc::signal<void> locations_changed;
 
 private:

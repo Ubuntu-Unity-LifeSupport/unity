@@ -199,4 +199,12 @@ TEST_F(TestFileManagerLauncherIcon, ManagedWindows_CopyDialogAndNoManagedWindow)
   EXPECT_EQ(1u, icon_->WindowsVisibleOnMonitor(0));
 }
 
+TEST_F(TestFileManagerLauncherIcon, StartingStaysWithUnknownWindows)
+{
+  ON_CALL(*fm_, KnowsWindows()).WillByDefault(Return(false));
+  icon_->SetQuirk(AbstractLauncherIcon::Quirk::STARTING, true);
+  fm_->locations_changed.emit();
+  EXPECT_TRUE(icon_->GetQuirk(AbstractLauncherIcon::Quirk::STARTING));
+}
+
 }

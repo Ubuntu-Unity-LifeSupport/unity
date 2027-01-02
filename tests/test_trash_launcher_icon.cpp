@@ -220,4 +220,28 @@ TEST_F(TestTrashLauncherIcon, AcceptDropFailsDoesNotLogEvents)
     ASSERT_FALSE(unity_app_->HasLoggedEvent(ApplicationEventType::DELETE, subject));
 }
 
+TEST_F(TestTrashLauncherIcon, StartingEndsWithUnknownWindows)
+{
+  ON_CALL(*fm_, KnowsWindows()).WillByDefault(Return(false));
+  EXPECT_CALL(*fm_, OpenTrash(_)).Times(2);
+
+  // By key, which means all the monitors, and by mouse
+  for (int monitor : {-1, 0})
+  {
+    icon.Activate(ActionArg(ActionArg::Source::LAUNCHER, 0, 0, 0, monitor));
+    EXPECT_TRUE(icon.GetQuirk(AbstractLauncherIcon::Quirk::STARTING, 0));
+
+    icon.Activate(ActionArg(ActionArg::Source::LAUNCHER, 0, 0, 0, monitor));
+    fm_->locations_changed.emit();
+    EXPECT_FALSE(icon.GetQuirk(AbstractLauncherIcon::Quirk::STARTING, 0));
+  }
+}
+
+TEST_F(TestTrashLauncherIcon, StartingStaysWithKnownWindows)
+{
+  icon.Activate(ActionArg(ActionArg::Source::LAUNCHER, 0));
+  fm_->locations_changed.emit();
+  EXPECT_TRUE(icon.GetQuirk(AbstractLauncherIcon::Quirk::STARTING));
+}
+
 }

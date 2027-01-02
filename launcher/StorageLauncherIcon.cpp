@@ -63,7 +63,15 @@ void StorageLauncherIcon::UpdateStorageWindows()
   SetQuirk(Quirk::URGENT, urgent);
 
   if (check_visibility)
+  {
     SetQuirk(Quirk::VISIBLE, visible || IsSticky());
+  }
+  else if (!file_manager_->KnowsWindows())
+  {
+    // The icon never gets RUNNING, which would end this
+    SetQuirk(Quirk::STARTING, false);
+    SkipQuirkAnimation(Quirk::STARTING);
+  }
 
   EnsureWindowsLocation();
 }

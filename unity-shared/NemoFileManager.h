@@ -39,6 +39,7 @@ public:
 
   WindowList WindowsForLocation(std::string const& location) const;
   std::string LocationForWindow(ApplicationWindowPtr const&) const;
+  bool KnowsWindows() const override;
 
 private:
   NemoFileManager();
