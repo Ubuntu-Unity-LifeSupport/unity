@@ -631,12 +631,12 @@ void UnityScreen::OnTerminateSpread()
 {
   spread_widgets_.reset();
 
-  for (auto const& swin : sScreen->getWindows())
+  // The list of the scale plugin may still have windows that are gone
+  for (auto* window : screen->windows())
   {
-    if (!swin->window)
-      continue;
+    auto* uwin = UnityWindow::get(window);
 
-    if (UnityWindow* uwin = UnityWindow::get(swin->window))
+    if (uwin && uwin->deco_win_->scaled())
       uwin->OnTerminateSpread();
   }
 
