@@ -8,8 +8,8 @@ unity (7.7.1+26.04.20260306-0ubuntu3+unity38) resolute; urgency=medium
     Other files can't be dropped on the launcher yet. (UNITY-20261223-011)
   * Launcher: a drive that could not be mounted, for example after a
     cancelled password, answers the next click at once. It ignored clicks
-    for half a minute or longer, and the right password then opened a
-    window for every earlier try. (UNITY-20270102-006)
+    for half a minute or longer, and after such tries the right password
+    could open more than one window. (UNITY-20270102-006)
   * unity-panel-service no longer crashes when a screen reader is in use
     and a program with an icon in the panel has been closed
     (UNITY-20270102-002), and doesn't read a removed entry of the panel to
