@@ -1,3 +1,17 @@
+unity (7.7.1+26.04.20260306-0ubuntu3+unity37) resolute; urgency=medium
+
+  * Launcher: the icons of the trash and of the drives open a window again
+    at every press. With the file manager Nemo they ignored clicks and
+    Super+T for half a minute after an opening, and with the launch
+    animations "None" and "Blink" until the next login.
+  * Launcher: "Empty Trash" works when no window of Nemo is open. It did
+    nothing then. (UNITY-20261225-009)
+  * The name of a launcher icon no longer comes up in the top left corner
+    when a program is closed just after the pointer came to the icon
+    (UNITY-20270102-001).
+
+ -- Ubuntu Unity Life Support <mihail.rozshko@gmail.com>  Sat, 02 Jan 2027 06:14:48 +0000
+
 unity (7.7.1+26.04.20260306-0ubuntu3+unity36) resolute; urgency=medium
 
   * A double click in the Dash no longer goes through to what lies below.
