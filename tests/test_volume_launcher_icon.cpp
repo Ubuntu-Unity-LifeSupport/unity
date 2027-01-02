@@ -587,6 +587,26 @@ TEST_F(TestVolumeLauncherIcon, OnRemoved)
   volume_->removed.emit();
 }
 
+TEST_F(TestVolumeLauncherIcon, OnRemovedKeepsTheFavorite)
+{
+  bool forgot = false;
+  icon_->position_forgot.connect([&forgot] { forgot = true; });
+  icon_->Stick(true);
+
+  volume_->removed.emit();
+  EXPECT_FALSE(forgot);
+}
+
+TEST_F(TestVolumeLauncherIcon, TheTrashTakesTheFavoriteOut)
+{
+  bool forgot = false;
+  icon_->position_forgot.connect([&forgot] { forgot = true; });
+  icon_->Stick(true);
+
+  icon_->AboutToRemove();
+  EXPECT_TRUE(forgot);
+}
+
 TEST_F(TestVolumeLauncherIcon, OnRemoved_RemovabledVolume)
 {
   EXPECT_CALL(*volume_, CanBeRemoved())

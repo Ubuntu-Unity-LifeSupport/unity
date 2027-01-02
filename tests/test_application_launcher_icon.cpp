@@ -21,6 +21,7 @@
 
 #include <config.h>
 #include <gmock/gmock.h>
+#include <glib/gstdio.h>
 #include <zeitgeist.h>
 
 #include <UnityCore/GLibWrapper.h>
@@ -885,6 +886,54 @@ TEST_F(TestApplicationLauncherIcon, QuicklistMenuItemUnLockFromLauncher)
   EXPECT_TRUE(forgot);
   EXPECT_FALSE(usc_app->sticky());
   EXPECT_FALSE(usc_icon->IsSticky());
+}
+
+TEST_F(TestApplicationLauncherIcon, DeletedDesktopFileOfARunningApplication)
+{
+  std::string const path = BUILDDIR "/tests/p005-running.desktop";
+  ASSERT_TRUE(g_file_set_contents(path.c_str(), "[Desktop Entry]\nType=Application\nName=Name\nExec=true\n", -1, nullptr));
+
+  auto app = std::make_shared<MockApplication::Nice>(path);
+  app->SetRunState(true);
+  app->visible_ = true;
+  MockApplicationLauncherIcon::Ptr icon(new MockApplicationLauncherIcon(app));
+  bool forgot = false, removed = false;
+  icon->Stick();
+  icon->position_forgot.connect([&forgot] { forgot = true; });
+  icon->remove.connect([&removed] (AbstractLauncherIcon::Ptr const&) { removed = true; });
+
+  g_unlink(path.c_str());
+  Utils::WaitUntil([&icon] { return !icon->IsSticky(); }, true, 10);
+  EXPECT_FALSE(forgot);
+  EXPECT_FALSE(removed);
+  EXPECT_TRUE(icon->IsVisible());
+
+  // It can be a favorite again
+  icon->SetQuirk(AbstractLauncherIcon::Quirk::VISIBLE, false);
+  icon->Stick(false);
+  EXPECT_TRUE(icon->IsSticky());
+  EXPECT_TRUE(icon->IsVisible());
+
+  icon->UnStick();
+  EXPECT_TRUE(forgot);
+}
+
+TEST_F(TestApplicationLauncherIcon, DeletedDesktopFileKeepsTheFavorite)
+{
+  std::string const path = BUILDDIR "/tests/p005-deleted.desktop";
+  ASSERT_TRUE(g_file_set_contents(path.c_str(), "[Desktop Entry]\nType=Application\nName=Name\nExec=true\n", -1, nullptr));
+
+  auto app = std::make_shared<MockApplication::Nice>(path);
+  MockApplicationLauncherIcon::Ptr icon(new MockApplicationLauncherIcon(app));
+  bool forgot = false, removed = false;
+  icon->Stick();
+  icon->position_forgot.connect([&forgot] { forgot = true; });
+  icon->remove.connect([&removed] (AbstractLauncherIcon::Ptr const&) { removed = true; });
+
+  g_unlink(path.c_str());
+  Utils::WaitUntil(removed, 10);
+  EXPECT_FALSE(icon->IsSticky());
+  EXPECT_FALSE(forgot);
 }
 
 TEST_F(TestApplicationLauncherIcon, QuicklistMenuHasNotQuit)

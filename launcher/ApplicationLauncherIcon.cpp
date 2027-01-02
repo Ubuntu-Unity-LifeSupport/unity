@@ -306,7 +306,17 @@ void ApplicationLauncherIcon::UpdateDesktopFile()
 
               if (!desktopInfo)
               {
-                UnStick();
+                // The icon goes, but not its favorite: with UnStick() it would
+                if (IsSticky())
+                {
+                  SetNotSticky();
+                  app_->sticky = false;
+                  SetQuirk(Quirk::VISIBLE, app_->visible());
+
+                  if (!IsRunning())
+                    Remove();
+                }
+
                 LogUnityEvent(ApplicationEventType::DELETE);
               }
             }

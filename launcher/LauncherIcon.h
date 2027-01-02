@@ -213,6 +213,9 @@ public:
   void PerformScroll(ScrollDirection direction, Time timestamp) override;
 
 protected:
+  // Unlike UnStick() it keeps the favorite
+  void SetNotSticky() { _sticky = false; }
+
   std::vector<nux::Point3> GetCenters();
 
   std::pair<int, nux::Point3> GetCenterForMonitor(int monitor) const;

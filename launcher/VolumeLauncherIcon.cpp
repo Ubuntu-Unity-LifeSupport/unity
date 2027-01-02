@@ -100,7 +100,6 @@ public:
   void OnVolumeRemoved()
   {
     devices_settings_->TryToUnblacklist(volume_->GetIdentifier());
-    parent_->UnStick();
     parent_->Remove();
   }
 
@@ -456,6 +455,7 @@ VolumeLauncherIcon::~VolumeLauncherIcon()
 void VolumeLauncherIcon::AboutToRemove()
 {
   StorageLauncherIcon::AboutToRemove();
+  UnStick();
 
   if (CanEject())
     EjectAndShowNotification();
