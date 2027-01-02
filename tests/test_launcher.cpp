@@ -470,6 +470,24 @@ TEST_F(TestLauncherPress, AnotherButtonDuringALongPressIsNotAClick)
   EXPECT_EQ(clicks, 0);
 }
 
+TEST_F(TestLauncherPress, IconRemovedWhileItIsHeld)
+{
+  PressForLong();
+  model_->RemoveIcon(icons[1]);
+  EXPECT_EQ(launcher_->GetDraggedIcon(), nullptr);
+
+  Move(20);
+  Release();
+  EXPECT_EQ(clicks, 0);
+  EXPECT_FALSE(launcher_->IsIconDragState());
+
+  // The next press is one like any other
+  center = icons[2]->GetCenter(launcher_->monitor());
+  PressForLong();
+  Release();
+  EXPECT_EQ(clicks, 1);
+}
+
 TEST_F(TestLauncherPress, ReleaseOverAnotherIconIsNotAClick)
 {
   PressForLong();

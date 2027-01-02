@@ -1727,7 +1727,12 @@ void Launcher::OnIconRemoved(AbstractLauncherIcon::Ptr const& icon)
   if (icon == icon_mouse_down_)
     icon_mouse_down_ = nullptr;
   if (icon == drag_icon_)
+  {
     drag_icon_ = nullptr;
+
+    if (drag_window_)
+      HideDragWindow();
+  }
 
   animating_urgent_icons_.erase(icon);
 
