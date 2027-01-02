@@ -75,7 +75,6 @@ PluginAdapter::PluginAdapter(CompScreen* screen)
   , _scale_screen(ScaleScreen::get(screen))
   , _coverage_area_before_automaximize(0.75)
   , _spread_state(false)
-  , _spread_requested_state(false)
   , _spread_windows_state(false)
   , _expo_state(false)
   , _vp_switch_started(false)
@@ -97,7 +96,6 @@ void PluginAdapter::OnScreenGrabbed()
   if (!_spread_state && screen->grabExist("scale"))
   {
     _spread_state = true;
-    _spread_requested_state = true;
     initiate_spread.emit();
   }
 
@@ -113,7 +111,6 @@ void PluginAdapter::OnScreenUngrabbed()
   if (_spread_state && !screen->grabExist("scale"))
   {
     _spread_state = false;
-    _spread_requested_state = false;
     _spread_windows_state = false;
     terminate_spread.emit();
   }
@@ -220,7 +217,6 @@ void PluginAdapter::NotifyCompizEvent(const char* plugin,
     if (_spread_state != new_state)
     {
       _spread_state = new_state;
-      _spread_requested_state = new_state;
       _spread_state ? initiate_spread.emit() : terminate_spread.emit();
 
       if (!_spread_state)
@@ -235,12 +231,10 @@ void PluginAdapter::NotifyCompizEvent(const char* plugin,
 
       bool old_windows_state = _spread_windows_state;
       _spread_state = false;
-      _spread_requested_state = false;
       _spread_windows_state = false;
       terminate_spread.emit();
 
       _spread_state = true;
-      _spread_requested_state = true;
       _spread_windows_state = old_windows_state;
       initiate_spread.emit();
     }
@@ -396,11 +390,21 @@ std::string PluginAdapter::MatchStringForXids(std::vector<Window> const& windows
   return sout.str();
 }
 
+bool PluginAdapter::IsScaleOpen() const
+{
+  // Only the plugin knows: it doesn't start when another program holds the
+  // keyboard, and tells when it has closed, not when it begins to
+  if (!_scale_screen)
+    return false;
+
+  auto state = _scale_screen->getState();
+  return state == ScaleScreen::Out || state == ScaleScreen::Wait;
+}
+
 void PluginAdapter::InitiateScale(std::string const& match, int state)
 {
-  if (!_spread_requested_state || !_scale_screen)
+  if (!IsScaleOpen())
   {
-    _spread_requested_state = true;
     CompOption::Vector argument(1);
     argument[0].setName("match", CompOption::TypeMatch);
     argument[0].value().set(CompMatch(match));
@@ -417,7 +421,6 @@ void PluginAdapter::InitiateScale(std::string const& match, int state)
 void PluginAdapter::TerminateScale()
 {
   m_ScaleActionList.TerminateAll();
-  _spread_requested_state = false;
 }
 
 bool PluginAdapter::IsScaleActive() const
@@ -1018,7 +1021,8 @@ bool PluginAdapter::ScaleWindowGroup(std::vector<Window> const& windows, int sta
     _spread_windows_state = true;
     std::string const& match = MatchStringForXids(windows);
     InitiateScale(match, state);
-    return true;
+    _spread_windows_state = IsScaleOpen();
+    return _spread_windows_state;
   }
   return false;
 }
