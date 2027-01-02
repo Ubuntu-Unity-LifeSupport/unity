@@ -27,6 +27,7 @@
 #include "AbstractLauncherIcon.h"
 #include "SpacerLauncherIcon.h"
 #include "LauncherModel.h"
+#include "PinnablePath.h"
 #include "QuicklistManager.h"
 #include "QuicklistView.h"
 #include "unity-shared/AnimationUtils.h"
@@ -93,11 +94,14 @@ const int BASE_URGENT_ANIMATION_PERIOD = 60; // In seconds
 const int MAX_URGENT_ANIMATION_DELTA = 960;  // In seconds
 const int DOUBLE_TIME = 2;
 
+const unsigned DND_DROP_WAIT = 500; // In milliseconds
+
 const std::string START_DRAGICON_TIMEOUT = "start-dragicon-timeout";
 const std::string SCROLL_TIMEOUT = "scroll-timeout";
 const std::string SCALE_DESATURATE_IDLE = "scale-desaturate-idle";
 const std::string URGENT_TIMEOUT = "urgent-timeout";
 const std::string LAST_ANIMATION_URGENT_IDLE = "last-animation-urgent-idle";
+const std::string DND_DROP_TIMEOUT = "dnd-drop-timeout";
 }
 
 NUX_IMPLEMENT_OBJECT_TYPE(Launcher);
@@ -113,6 +117,7 @@ Launcher::Launcher(MockableBaseWindow* parent,
   , folded_(true)
   , shortcuts_shown_(false)
   , data_checked_(false)
+  , dnd_announced_(false)
   , steal_drag_(false)
   , drag_edge_touching_(false)
   , initial_drag_animation_(false)
@@ -2759,23 +2764,244 @@ bool Launcher::DndIsSpecialRequest(std::string const& uri) const
   return (boost::algorithm::ends_with(uri, ".desktop") || uri.find("device://") == 0);
 }
 
+std::string Launcher::DndPinnablePath() const
+{
+  auto const& uris = dnd_data_.Uris();
+
+  if (uris.size() != 1 || !DndIsSpecialRequest(*uris.begin()))
+    return "";
+
+  return PinnablePathForUri(*uris.begin());
+}
+
+std::string Launcher::PinnablePathForUri(std::string const& uri) const
+{
+  return PinnablePath(uri);
+}
+
 void Launcher::ProcessDndEnter()
-{ }
+{
+#ifdef USE_X11
+  // The gap of the previous drag may still be there, waiting for its drop
+  if (sources_.Remove(DND_DROP_TIMEOUT))
+    DndReset();
+
+  DndHoveredIconReset();
+  drag_action_ = nux::DNDACTION_NONE;
+  data_checked_ = false;
+#endif
+}
 
 void Launcher::DndReset()
-{ }
+{
+#ifdef USE_X11
+  dnd_data_.Reset();
+  DndHoveredIconReset();
+#endif
+}
 
 void Launcher::DndHoveredIconReset()
-{ }
+{
+#ifdef USE_X11
+  if (GetActionState() == ACTION_DRAG_EXTERNAL)
+    SetActionState(ACTION_NONE);
+
+  RemoveDndGap();
+  steal_drag_ = false;
+#endif
+}
+
+void Launcher::RemoveDndGap()
+{
+  if (!dnd_hovered_icon_)
+    return;
+
+  dnd_hovered_icon_->SetQuirk(AbstractLauncherIcon::Quirk::VISIBLE, false, monitor());
+  dnd_hovered_icon_->remove.emit(dnd_hovered_icon_);
+  dnd_hovered_icon_ = nullptr;
+}
+
+void Launcher::OpenDndGap(AbstractLauncherIcon::Ptr const& previous, AbstractLauncherIcon::Ptr const& next)
+{
+  if (!dnd_hovered_icon_)
+  {
+    dnd_hovered_icon_ = new SpacerLauncherIcon(monitor());
+    model_->AddIcon(dnd_hovered_icon_);
+  }
+
+  // This animates the icons, but if their priorities are next to each other
+  // it can leave the gap above the previous one.
+  if (next)
+    model_->ReorderBefore(dnd_hovered_icon_, next, true);
+
+  if (previous)
+    model_->ReorderAfter(dnd_hovered_icon_, previous);
+}
+
+void Launcher::UpdateDndGap(AbstractLauncherIcon::Ptr const& hovered_icon)
+{
+  using IconType = AbstractLauncherIcon::IconType;
+
+  if (hovered_icon && hovered_icon == dnd_hovered_icon_)
+    return;
+
+  if (hovered_icon && hovered_icon->position() != AbstractLauncherIcon::Position::FLOATING)
+  {
+    RemoveDndGap();
+    return;
+  }
+
+  std::vector<AbstractLauncherIcon::Ptr> icons;
+  auto gap = icons.size();
+
+  for (auto it = model_->main_begin(); it != model_->main_end(); ++it)
+  {
+    if (*it == dnd_hovered_icon_)
+      gap = icons.size();
+    else if ((*it)->IsVisibleOnMonitor(monitor()))
+      icons.push_back(*it);
+  }
+
+  if (icons.empty())
+    return;
+
+  bool const vertical = (launcher_position_ == LauncherPosition::LEFT);
+  auto const& parent_geo = parent_->GetGeometry();
+  float const pointer = vertical ? parent_geo.y + mouse_position_.y : parent_geo.x + mouse_position_.x;
+  auto get_center = [this, vertical] (AbstractLauncherIcon::Ptr const& icon) {
+    auto const& center = icon->GetCenter(monitor());
+    return vertical ? center.y : center.x;
+  };
+  auto is_unpinned = [] (AbstractLauncherIcon::Ptr const& icon, IconType type) {
+    return icon->GetIconType() == type && !icon->IsSticky();
+  };
+
+  // The gap goes before this icon, or after the last one
+  auto next = icons.end();
+
+  if (hovered_icon)
+  {
+    auto first = std::find(icons.begin(), icons.end(), hovered_icon);
+
+    if (first == icons.end())
+      return;
+
+    auto last = first;
+
+    // These icons are saved as a whole, there can't be anything between them
+    for (auto type : {IconType::APPLICATION, IconType::DEVICE})
+    {
+      if (!is_unpinned(hovered_icon, type))
+        continue;
+
+      auto same = [&] (AbstractLauncherIcon::Ptr const& icon) { return is_unpinned(icon, type); };
+      first = std::find_if(icons.begin(), icons.end(), same);
+      last = std::prev(std::find_if(icons.rbegin(), icons.rend(), same).base());
+    }
+
+    next = pointer < (get_center(*first) + get_center(*last)) / 2.0f ? first : std::next(last);
+  }
+  else if (pointer < get_center(icons.back()))
+  {
+    return;
+  }
+
+  // The applications go below the last pinned one when they are started: an
+  // icon below the running ones would be above them after the next login.
+  auto running = std::find_if(icons.begin(), icons.end(), [&] (AbstractLauncherIcon::Ptr const& icon) {
+    return is_unpinned(icon, IconType::APPLICATION);
+  });
+  bool pinned_below = std::any_of(running, icons.end(), [] (AbstractLauncherIcon::Ptr const& icon) {
+    return icon->GetIconType() == IconType::APPLICATION && icon->IsSticky();
+  });
+
+  if (!pinned_below)
+    next = std::min(next, running);
+
+  // Nothing to do if it's there already
+  if (dnd_hovered_icon_ && next == icons.begin() + gap)
+    return;
+
+  AbstractLauncherIcon::Ptr nothing;
+  OpenDndGap(next != icons.begin() ? *std::prev(next) : nothing, next != icons.end() ? *next : nothing);
+}
 
 void Launcher::ProcessDndLeave()
-{ }
+{
+#ifdef USE_X11
+  SetStateMouseOverLauncher(false);
+  DndHoveredIconReset();
+
+  // Nobody tells when a drag ends that we only know from its data
+  if (!dnd_announced_)
+    dnd_data_.Reset();
+#endif
+}
 
 void Launcher::ProcessDndMove(int x, int y, std::list<char*> mimes)
-{ }
+{
+#ifdef USE_X11
+  if (!data_checked_)
+  {
+    data_checked_ = true;
+
+    // The pointer may get here before we know that a drag has started
+    if (dnd_data_.Uris().empty())
+    {
+      const std::string uri_list = "text/uri-list";
+
+      for (auto const& mime : mimes)
+      {
+        if (mime != uri_list)
+          continue;
+
+        auto& display = nux::GetWindowThread()->GetGraphicsDisplay();
+        glib::String data(display.GetDndData(const_cast<char*>(uri_list.c_str())));
+        dnd_data_.Fill(data);
+        break;
+      }
+    }
+
+    steal_drag_ = !DndPinnablePath().empty();
+
+    if (steal_drag_)
+    {
+      SetActionState(ACTION_DRAG_EXTERNAL);
+      SetStateMouseOverLauncher(true);
+      tooltip_manager_.SetHover(false);
+    }
+  }
+
+  if (steal_drag_)
+  {
+    SetMousePosition(x - parent_->GetGeometry().x, y - parent_->GetGeometry().y);
+    EventLogic();
+    UpdateDndGap(MouseIconIntersection(mouse_position_.x, mouse_position_.y));
+  }
+
+  // What is dropped goes into the gap, so without a gap there's nothing to do
+  drag_action_ = dnd_hovered_icon_ ? nux::DNDACTION_COPY : nux::DNDACTION_NONE;
+  SendDndStatus(drag_action_ != nux::DNDACTION_NONE, drag_action_, nux::Geometry(x, y, 1, 1));
+#endif
+}
 
 void Launcher::ProcessDndDrop(int x, int y)
-{ }
+{
+#ifdef USE_X11
+  std::string path;
+
+  // The file may have changed since the drag has started
+  if (steal_drag_ && dnd_hovered_icon_)
+    path = DndPinnablePath();
+
+  if (!path.empty())
+    add_request.emit("file://" + path, dnd_hovered_icon_);
+
+  SendDndFinished(!path.empty(), path.empty() ? nux::DNDACTION_NONE : nux::DNDACTION_COPY);
+  sources_.Remove(DND_DROP_TIMEOUT);
+  DndReset();
+#endif
+}
 
 /*
  * Returns the current selected icon if it is in keynavmode
@@ -2806,16 +3032,60 @@ int Launcher::GetDragDelta() const
 }
 
 void Launcher::DndStarted(std::string const& data)
-{ }
+{
+#ifdef USE_X11
+  if (sources_.Remove(DND_DROP_TIMEOUT))
+    DndReset();
+
+  dnd_announced_ = true;
+  dnd_data_.Fill(data.c_str());
+
+  if (DndPinnablePath().empty())
+    return;
+
+  SetDndQuirk();
+
+  if (IsOverlayOpen())
+    SaturateIcons();
+#endif
+}
 
 void Launcher::DndFinished()
-{ }
+{
+#ifdef USE_X11
+  data_checked_ = false;
+  dnd_announced_ = false;
+  UnsetDndQuirk();
+
+  // We may know that the button is released before getting the drop
+  if (dnd_hovered_icon_)
+    sources_.AddTimeout(DND_DROP_WAIT, [this] { DndReset(); return false; }, DND_DROP_TIMEOUT);
+  else
+    DndReset();
+#endif
+}
 
 void Launcher::SetDndQuirk()
-{ }
+{
+#ifdef USE_X11
+  hide_machine_.SetQuirk(LauncherHideMachine::EXTERNAL_DND_ACTIVE, true);
+#endif
+}
 
 void Launcher::UnsetDndQuirk()
-{ }
+{
+#ifdef USE_X11
+  if (!hide_machine_.GetQuirk(LauncherHideMachine::EXTERNAL_DND_ACTIVE))
+    return;
+
+  if (IsOverlayOpen() && !hovered_)
+    DesaturateIcons();
+  else
+    SaturateIcons();
+
+  hide_machine_.SetQuirk(LauncherHideMachine::EXTERNAL_DND_ACTIVE, false);
+#endif
+}
 
 } // namespace launcher
 } // namespace unity

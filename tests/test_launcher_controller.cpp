@@ -34,6 +34,7 @@
 #include "TrashLauncherIcon.h"
 #include "VolumeLauncherIcon.h"
 #include "SoftwareCenterLauncherIcon.h"
+#include "SpacerLauncherIcon.h"
 #include "PanelStyle.h"
 #include "UBusMessages.h"
 #include "logger_helper.h"
@@ -1267,6 +1268,24 @@ TEST_F(TestLauncherController, LauncherAddRequestApplicationStick)
   EXPECT_TRUE(favorite_store.IsFavorite(bamf_icon->RemoteUri()));
 }
 
+TEST_F(TestLauncherController, LauncherAddRequestMovesTheSpacerToo)
+{
+  auto const& model = lc.Impl()->model_;
+  auto const& app_icons = model->GetSublist<ApplicationLauncherIcon>();
+  ASSERT_GE(app_icons.size(), 3u);
+  auto const& first_app = app_icons.front();
+  auto const& last_app = app_icons.back();
+
+  AbstractLauncherIcon::Ptr spacer(new SpacerLauncherIcon(0));
+  model->AddIcon(spacer);
+  model->ReorderAfter(spacer, last_app);
+
+  lc.launcher().add_request.emit(first_app->RemoteUri(), spacer);
+
+  EXPECT_GT(model->IconIndex(first_app), model->IconIndex(last_app));
+  EXPECT_EQ(model->IconIndex(spacer), model->IconIndex(first_app) + 1);
+}
+
 TEST_F(TestLauncherController, LauncherAddRequestDeviceAdd)
 {
   auto const& model = lc.Impl()->model_;
@@ -1756,6 +1775,27 @@ TEST_F(TestLauncherController, DisconnectWMSignalsOnDestruction)
   { MockLauncherController dummy(xdnd_manager_, edge_barriers_); }
   ASSERT_EQ(before, color_property.changed.size());
   color_property.changed.emit(nux::color::RandomColor());
+}
+
+TEST_F(TestLauncherController, DragAndDrop_MonitorGoesDuringTheDrag)
+{
+  int monitor = 1;
+  uscreen.SetupFakeMultiMonitor();
+  ASSERT_GT(lc.launchers().size(), 1u);
+  ON_CALL(*xdnd_manager_, Monitor()).WillByDefault(ReturnPointee(&monitor));
+
+  xdnd_manager_->dnd_started.emit("file:///my_awesome_file", monitor);
+  uscreen.Reset();
+  ASSERT_EQ(lc.launchers().size(), 1u);
+
+  xdnd_manager_->dnd_started.emit("file:///my_awesome_file", 1);
+  xdnd_manager_->dnd_started.emit("file:///my_awesome_file", -1);
+  xdnd_manager_->monitor_changed.emit("file:///my_awesome_file", 1, 0);
+  xdnd_manager_->monitor_changed.emit("file:///my_awesome_file", 0, 1);
+  xdnd_manager_->dnd_finished.emit();
+
+  monitor = 0;
+  xdnd_manager_->dnd_finished.emit();
 }
 
 TEST_F(TestLauncherController, DragAndDrop_SingleLauncher)

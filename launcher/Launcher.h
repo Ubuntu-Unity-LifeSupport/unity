@@ -311,6 +311,11 @@ private:
   void DndReset();
   void DndHoveredIconReset();
   bool DndIsSpecialRequest(std::string const& uri) const;
+  std::string DndPinnablePath() const;
+  virtual std::string PinnablePathForUri(std::string const& uri) const;
+  void UpdateDndGap(AbstractLauncherIcon::Ptr const& hovered_icon);
+  void OpenDndGap(AbstractLauncherIcon::Ptr const& previous, AbstractLauncherIcon::Ptr const& next);
+  void RemoveDndGap();
 
   void OnDPIChanged();
   void LoadTextures();
@@ -333,6 +338,7 @@ private:
   bool render_drag_window_;
   bool shortcuts_shown_;
   bool data_checked_;
+  bool dnd_announced_;
   bool steal_drag_;
   bool drag_edge_touching_;
   bool initial_drag_animation_;

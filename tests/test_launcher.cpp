@@ -18,7 +18,10 @@
  *              Marco Trevisan <marco.trevisan@canonical.com>
  */
 
+#include <fstream>
 #include <list>
+#include <sys/stat.h>
+#include <glib/gstdio.h>
 #include <gmock/gmock.h>
 #include "test_uscreen_mock.h"
 using namespace testing;
@@ -28,6 +31,7 @@ using namespace testing;
 
 #include "launcher/MockLauncherIcon.h"
 #include "launcher/Launcher.h"
+#include "launcher/PinnablePath.h"
 #include "unity-shared/PanelStyle.h"
 #include "unity-shared/IconRenderer.h"
 #include "unity-shared/UBusMessages.h"
@@ -60,6 +64,7 @@ public:
 
   MOCK_METHOD1(ShouldHighlightOnDrag, bool(DndData const&));
   MOCK_METHOD1(Stick, void(bool));
+  MOCK_CONST_METHOD0(IsSticky, bool());
   MOCK_METHOD2(PerformScroll, void(ScrollDirection, Time));
   MOCK_METHOD0(HideTooltip, void());
   MOCK_METHOD0(PromptHideTooltip, void());
@@ -101,7 +106,9 @@ public:
       {
         auto const& center = icon->GetCenter(monitor());
 
-        if (y > center.y - GetIconSize()/2.0f && y < center.y + GetIconSize()/2.0f)
+        int absolute_y = y + offset_y_;
+
+        if (absolute_y > center.y - GetIconSize()/2.0f && absolute_y < center.y + GetIconSize()/2.0f)
           return icon;
       }
 
@@ -135,24 +142,22 @@ public:
     using Launcher::animating_urgent_icons_;
     using Launcher::urgent_animation_period_;
 
-    void FakeProcessDndMove(int x, int y, std::list<std::string> uris)
+    std::string PinnablePathForUri(std::string const& uri) const
     {
-      dnd_data_.Reset();
-
-      std::string data_uri;
-      for (std::string const& uri : uris)
-        data_uri += uri+"\r\n";
-
-      dnd_data_.Fill(data_uri.c_str());
-
-      if (std::find_if(dnd_data_.Uris().begin(), dnd_data_.Uris().end(), [this] (std::string const& uri)
-                       {return DndIsSpecialRequest(uri);}) != dnd_data_.Uris().end())
-      {
-        steal_drag_ = true;
-      }
-
-      dnd_hovered_icon_ = MouseIconIntersection(x, y);
+      return PinnablePath(uri, pinnable_rules_);
     }
+
+    bool IsDndActive() const
+    {
+      return hide_machine_.GetQuirk(LauncherHideMachine::EXTERNAL_DND_ACTIVE);
+    }
+
+    using Launcher::dnd_hovered_icon_;
+    using Launcher::drag_action_;
+    using Launcher::dnd_data_;
+
+    PinnableRules pinnable_rules_;
+    int offset_y_ = 0;
   };
 
   TestLauncher()
@@ -578,6 +583,406 @@ TEST_F(TestLauncher, DndIsSpecialRequest)
   EXPECT_FALSE(launcher_->DndIsSpecialRequest("MyFile.txt"));
   EXPECT_FALSE(launcher_->DndIsSpecialRequest("/full/path/to/MyFile.txt"));
   EXPECT_FALSE(launcher_->DndIsSpecialRequest("file://full/path/to/MyFile.txt"));
+}
+
+struct TestLauncherDnd : TestLauncher
+{
+  TestLauncherDnd()
+    : home_(glib::String(g_dir_make_tmp("unity-dnd-XXXXXX", nullptr)).Str())
+    , program_(AddFile("foo.desktop", "[Desktop Entry]\nType=Application\nName=Foo\nExec=/bin/sh\n"))
+    , text_(AddFile("foo.txt", "foo"))
+  {
+    launcher_->pinnable_rules_.home = home_;
+    // The centers of the icons are absolute, and there's the panel above
+    parent_window_->SetGeometry(nux::Geometry(0, 24, 64, 1000));
+    launcher_->offset_y_ = 24;
+    launcher_->add_request.connect([this] (std::string const& uri, AbstractLauncherIcon::Ptr const& before) {
+      requests_.push_back(uri);
+      EXPECT_EQ(before, launcher_->dnd_hovered_icon_);
+      EXPECT_TRUE(before);
+    });
+  }
+
+  ~TestLauncherDnd()
+  {
+    g_unlink(program_.c_str());
+    g_unlink(text_.c_str());
+    g_rmdir(home_.c_str());
+  }
+
+  std::string AddFile(std::string const& name, std::string const& content)
+  {
+    auto const& path = home_ + "/" + name;
+    std::ofstream(path) << content;
+    EXPECT_EQ(chmod(path.c_str(), 0755), 0);
+    return path;
+  }
+
+  MockMockLauncherIcon::Ptr AddIcon(AbstractLauncherIcon::IconType type, bool sticky,
+                                    AbstractLauncherIcon::Position position = AbstractLauncherIcon::Position::FLOATING)
+  {
+    MockMockLauncherIcon::Ptr icon(new MockMockLauncherIcon::Nice(type));
+    ON_CALL(*icon, IsSticky()).WillByDefault(Return(sticky));
+    icon->position = position;
+    icon->SetSortPriority(model_->Size());
+    icon->SetQuirk(AbstractLauncherIcon::Quirk::VISIBLE, true);
+    icon->SetCenter(nux::Point3(0, launcher_->GetIconSize() * (model_->Size() + 0.5f), 0), launcher_->monitor());
+    model_->AddIcon(icon);
+    return icon;
+  }
+
+  void AddLauncherIcons()
+  {
+    using IconType = AbstractLauncherIcon::IconType;
+    bfb_ = AddIcon(IconType::HOME, true, AbstractLauncherIcon::Position::BEGIN);
+    pinned1_ = AddIcon(IconType::APPLICATION, true);
+    pinned2_ = AddIcon(IconType::APPLICATION, true);
+    running1_ = AddIcon(IconType::APPLICATION, false);
+    running2_ = AddIcon(IconType::APPLICATION, false);
+    last_ = AddIcon(IconType::EXPO, true);
+  }
+
+  void Start(std::string const& path)
+  {
+    launcher_->DndStarted("file://" + path + "\r\n");
+    launcher_->ProcessDndEnter();
+  }
+
+  void Move(int y)
+  {
+    auto const& geo = parent_window_->GetGeometry();
+    ASSERT_EQ(geo.y, 24);
+    launcher_->ProcessDndMove(geo.x, y, {});
+  }
+
+  void Move(MockMockLauncherIcon::Ptr const& icon, int delta = 0) { Move(icon->GetCenter(launcher_->monitor()).y + delta); }
+
+  // The icon before the gap, or the gap if this isn't there
+  AbstractLauncherIcon::Ptr BeforeGap() const
+  {
+    AbstractLauncherIcon::Ptr previous;
+
+    for (auto const& icon : *model_)
+    {
+      if (icon == launcher_->dnd_hovered_icon_)
+        return previous;
+
+      previous = icon;
+    }
+
+    return launcher_->dnd_hovered_icon_;
+  }
+
+  bool HasGap() const { return bool(launcher_->dnd_hovered_icon_); }
+
+  std::string home_;
+  std::string program_;
+  std::string text_;
+  std::vector<std::string> requests_;
+  MockMockLauncherIcon::Ptr bfb_, pinned1_, pinned2_, running1_, running2_, last_;
+};
+
+TEST_F(TestLauncherDnd, DropPinsIntoTheGap)
+{
+  AddLauncherIcons();
+  Start(program_);
+  EXPECT_FALSE(HasGap());
+
+  Move(pinned2_, -5);
+  ASSERT_TRUE(HasGap());
+  EXPECT_EQ(BeforeGap(), pinned1_);
+  EXPECT_EQ(launcher_->drag_action_, nux::DNDACTION_COPY);
+  EXPECT_TRUE(launcher_->IsExternalDragState());
+
+  launcher_->ProcessDndDrop(0, 0);
+  ASSERT_EQ(requests_.size(), 1u);
+  EXPECT_EQ(requests_.front(), "file://" + program_);
+  EXPECT_FALSE(HasGap());
+  EXPECT_FALSE(launcher_->IsExternalDragState());
+}
+
+TEST_F(TestLauncherDnd, GapOnTheSideOfThePointer)
+{
+  AddLauncherIcons();
+  Start(program_);
+
+  // Small movements over the same half don't move the gap
+  for (int delta : {-10, -9, -10, -1})
+  {
+    Move(pinned2_, delta);
+    EXPECT_EQ(BeforeGap(), pinned1_);
+  }
+
+  for (int delta : {1, 10, 9, 10})
+  {
+    Move(pinned2_, delta);
+    EXPECT_EQ(BeforeGap(), pinned2_);
+  }
+}
+
+TEST_F(TestLauncherDnd, GapAboveTheRunningApplications)
+{
+  AddLauncherIcons();
+  Start(program_);
+
+  for (auto const& icon : {running1_, running2_, last_})
+  {
+    for (int delta : {-5, 5})
+    {
+      Move(icon, delta);
+      EXPECT_EQ(BeforeGap(), pinned2_);
+    }
+  }
+
+  Move(last_, launcher_->GetIconSize() * 3);
+  EXPECT_EQ(BeforeGap(), pinned2_);
+
+  launcher_->ProcessDndDrop(0, 0);
+  EXPECT_EQ(requests_.size(), 1u);
+}
+
+TEST_F(TestLauncherDnd, GapWithAPinBelowTheRunningApplications)
+{
+  AddLauncherIcons();
+  auto const& pinned3 = AddIcon(AbstractLauncherIcon::IconType::APPLICATION, true);
+  Start(program_);
+
+  Move(running1_, -5);
+  EXPECT_EQ(BeforeGap(), pinned2_);
+
+  Move(running1_, 5);
+  EXPECT_EQ(BeforeGap(), pinned2_);
+
+  Move(running2_, 5);
+  EXPECT_EQ(BeforeGap(), running2_);
+
+  Move(pinned3, -5);
+  EXPECT_EQ(BeforeGap(), last_);
+
+  Move(pinned3, launcher_->GetIconSize() * 3);
+  EXPECT_EQ(BeforeGap(), pinned3);
+}
+
+TEST_F(TestLauncherDnd, GapBelowTheIcons)
+{
+  using IconType = AbstractLauncherIcon::IconType;
+  auto const& first = AddIcon(IconType::APPLICATION, true);
+  auto const& second = AddIcon(IconType::APPLICATION, true);
+  Start(program_);
+
+  Move(second, launcher_->GetIconSize() * 3);
+  EXPECT_EQ(BeforeGap(), second);
+
+  Move(first, -5);
+  ASSERT_TRUE(HasGap());
+  EXPECT_FALSE(BeforeGap());
+}
+
+TEST_F(TestLauncherDnd, GapOutOfTheDevices)
+{
+  using IconType = AbstractLauncherIcon::IconType;
+  auto const& pinned = AddIcon(IconType::APPLICATION, true);
+  auto const& device1 = AddIcon(IconType::DEVICE, false);
+  auto const& device2 = AddIcon(IconType::DEVICE, false);
+  Start(program_);
+
+  Move(device1, 5);
+  EXPECT_EQ(BeforeGap(), pinned);
+
+  Move(device2, -5);
+  EXPECT_EQ(BeforeGap(), device2);
+}
+
+TEST_F(TestLauncherDnd, NoGapAboveTheIcons)
+{
+  AddLauncherIcons();
+  Start(program_);
+
+  Move(-launcher_->GetIconSize());
+  EXPECT_FALSE(HasGap());
+  EXPECT_EQ(launcher_->drag_action_, nux::DNDACTION_NONE);
+}
+
+TEST_F(TestLauncherDnd, NoGapOverFixedIcons)
+{
+  AddLauncherIcons();
+  Start(program_);
+  Move(pinned2_, -5);
+  ASSERT_TRUE(HasGap());
+
+  Move(bfb_);
+  EXPECT_FALSE(HasGap());
+  EXPECT_EQ(launcher_->drag_action_, nux::DNDACTION_NONE);
+
+  Move(pinned2_, -5);
+  EXPECT_TRUE(HasGap());
+
+  Move(bfb_);
+  launcher_->ProcessDndDrop(0, 0);
+  EXPECT_TRUE(requests_.empty());
+}
+
+TEST_F(TestLauncherDnd, NoGapWithoutIcons)
+{
+  Start(program_);
+  Move(100);
+  EXPECT_FALSE(HasGap());
+
+  launcher_->ProcessDndDrop(0, 0);
+  EXPECT_TRUE(requests_.empty());
+}
+
+TEST_F(TestLauncherDnd, OtherFilesChangeNothing)
+{
+  AddLauncherIcons();
+
+  for (auto const& icon : {bfb_, pinned1_, pinned2_, running1_, running2_, last_})
+  {
+    EXPECT_CALL(*icon, SetQuirk(_, _)).Times(0);
+    EXPECT_CALL(*icon, SetQuirk(_, _, _)).Times(0);
+  }
+
+  for (auto const& data : {text_, program_ + "\r\nfile://" + text_, program_ + "\r\nfile://" + home_ + "/bar.desktop", std::string()})
+  {
+    Start(data);
+    EXPECT_FALSE(launcher_->IsDndActive());
+
+    Move(pinned2_, -5);
+    EXPECT_FALSE(HasGap());
+    EXPECT_FALSE(launcher_->IsExternalDragState());
+    EXPECT_EQ(launcher_->drag_action_, nux::DNDACTION_NONE);
+
+    launcher_->ProcessDndDrop(0, 0);
+    launcher_->DndFinished();
+    EXPECT_TRUE(requests_.empty());
+  }
+}
+
+TEST_F(TestLauncherDnd, FileChangedDuringTheDrag)
+{
+  AddLauncherIcons();
+  Start(program_);
+  Move(pinned2_, -5);
+  ASSERT_TRUE(HasGap());
+
+  chmod(program_.c_str(), 0644);
+  launcher_->ProcessDndDrop(0, 0);
+  EXPECT_TRUE(requests_.empty());
+  EXPECT_FALSE(HasGap());
+}
+
+TEST_F(TestLauncherDnd, LeaveClosesTheGap)
+{
+  AddLauncherIcons();
+  Start(program_);
+  EXPECT_TRUE(launcher_->IsDndActive());
+  Move(pinned2_, -5);
+  ASSERT_TRUE(HasGap());
+
+  launcher_->ProcessDndLeave();
+  EXPECT_FALSE(HasGap());
+  EXPECT_FALSE(launcher_->IsExternalDragState());
+
+  // Back again, with the same drag
+  launcher_->ProcessDndEnter();
+  Move(pinned2_, -5);
+  EXPECT_TRUE(HasGap());
+
+  launcher_->ProcessDndLeave();
+  launcher_->DndFinished();
+  EXPECT_FALSE(HasGap());
+  EXPECT_FALSE(launcher_->IsDndActive());
+}
+
+TEST_F(TestLauncherDnd, DataOfAnUnannouncedDragIsForgotten)
+{
+  AddLauncherIcons();
+  launcher_->ProcessDndEnter();
+  launcher_->dnd_data_.Fill(("file://" + program_).c_str());
+  Move(pinned2_, -5);
+  EXPECT_TRUE(HasGap());
+
+  launcher_->ProcessDndLeave();
+  EXPECT_TRUE(launcher_->dnd_data_.Uris().empty());
+
+  launcher_->ProcessDndEnter();
+  Move(pinned2_, -5);
+  EXPECT_FALSE(HasGap());
+}
+
+TEST_F(TestLauncherDnd, DataOfAnAnnouncedDragIsKept)
+{
+  AddLauncherIcons();
+  Start("/any/text.txt");
+  ASSERT_FALSE(launcher_->dnd_data_.Uris().empty());
+
+  launcher_->ProcessDndEnter();
+  launcher_->ProcessDndLeave();
+  EXPECT_FALSE(launcher_->dnd_data_.Uris().empty());
+
+  launcher_->DndFinished();
+  EXPECT_TRUE(launcher_->dnd_data_.Uris().empty());
+}
+
+TEST_F(TestLauncherDnd, DropAfterDndFinished)
+{
+  AddLauncherIcons();
+  Start(program_);
+  Move(pinned2_, -5);
+
+  launcher_->DndFinished();
+  EXPECT_FALSE(launcher_->IsDndActive());
+  ASSERT_TRUE(HasGap());
+
+  launcher_->ProcessDndDrop(0, 0);
+  EXPECT_EQ(requests_.size(), 1u);
+  EXPECT_FALSE(HasGap());
+}
+
+TEST_F(TestLauncherDnd, NoDropAfterDndFinished)
+{
+  AddLauncherIcons();
+  Start(program_);
+  Move(pinned2_, -5);
+  launcher_->DndFinished();
+  ASSERT_TRUE(HasGap());
+
+  Utils::WaitUntilMSec([this] { return !HasGap(); }, true, 2000);
+  EXPECT_FALSE(launcher_->IsExternalDragState());
+
+  launcher_->ProcessDndDrop(0, 0);
+  EXPECT_TRUE(requests_.empty());
+}
+
+TEST_F(TestLauncherDnd, NewDragWhileWaitingForTheDrop)
+{
+  AddLauncherIcons();
+  Start(program_);
+  Move(pinned2_, -5);
+  launcher_->DndFinished();
+  ASSERT_TRUE(HasGap());
+
+  Start(text_);
+  EXPECT_FALSE(HasGap());
+  Move(pinned2_, -5);
+  EXPECT_FALSE(HasGap());
+
+  launcher_->DndFinished();
+  Start(program_);
+  Move(pinned2_, -5);
+  Utils::WaitForTimeoutMSec(700);
+  EXPECT_TRUE(HasGap());
+}
+
+TEST_F(TestLauncherDnd, EdgeReleasesDuringDnd)
+{
+  auto barrier = std::make_shared<ui::PointerBarrierWrapper>();
+  auto event = std::make_shared<ui::BarrierEvent>(0, 0, 0, 100);
+
+  launcher_->DndStarted("file://" + program_);
+
+  EXPECT_EQ(launcher_->HandleBarrierEvent(barrier, event),
+            ui::EdgeBarrierSubscriber::Result::NEEDS_RELEASE);
 }
 
 TEST_F(TestLauncher, IconStartingPulseValue)

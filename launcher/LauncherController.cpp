@@ -202,6 +202,11 @@ Controller::Impl::Impl(Controller* parent, XdndManager::Ptr const& xdnd_manager,
 
 Controller::Impl::~Impl()
 {
+  // After a drop there's no leave event, and nux keeps a reference to the area
+  // of a drag until the next one. The launcher, and the applications in it,
+  // would stay, and the next launcher would not show them.
+  nux::GetWindowCompositor().ResetDnDArea();
+
   // Since the launchers are in a window which adds a reference to the
   // launcher, we need to make sure the base windows are unreferenced
   // otherwise the launchers never die.
@@ -253,6 +258,10 @@ void Controller::Impl::EnsureLaunchers(int primary, std::vector<nux::Geometry> c
 #endif
   }
 
+  // See the destructor
+  if (last_launcher < launchers_size)
+    nux::GetWindowCompositor().ResetDnDArea();
+
   for (unsigned int i = last_launcher; i < launchers_size; ++i)
   {
     auto const& launcher = launchers[i];
@@ -293,7 +302,9 @@ void Controller::Impl::OnDndStarted(std::string const& data, int monitor)
 {
   if (parent_->multiple_launchers)
   {
-    launchers[monitor]->DndStarted(data);
+    // A monitor may have gone, or not be known yet
+    if (monitor >= 0 && monitor < static_cast<int>(launchers.size()))
+      launchers[monitor]->DndStarted(data);
   }
   else
   {
@@ -305,8 +316,10 @@ void Controller::Impl::OnDndFinished()
 {
   if (parent_->multiple_launchers)
   {
-    if (xdnd_manager_->Monitor() >= 0)
-      launchers[xdnd_manager_->Monitor()]->DndFinished();
+    int monitor = xdnd_manager_->Monitor();
+
+    if (monitor >= 0 && monitor < static_cast<int>(launchers.size()))
+      launchers[monitor]->DndFinished();
   }
   else
   {
@@ -318,10 +331,13 @@ void Controller::Impl::OnDndMonitorChanged(std::string const& data, int old_moni
 {
   if (parent_->multiple_launchers)
   {
-    if (old_monitor >= 0)
-      launchers[old_monitor]->UnsetDndQuirk();
+    int num_launchers = launchers.size();
 
-    launchers[new_monitor]->DndStarted(data);
+    if (old_monitor >= 0 && old_monitor < num_launchers)
+      launchers[old_monitor]->DndFinished();
+
+    if (new_monitor >= 0 && new_monitor < num_launchers)
+      launchers[new_monitor]->DndStarted(data);
   }
 }
 
@@ -388,6 +404,10 @@ void Controller::Impl::OnLauncherAddRequest(std::string const& icon_uri, Abstrac
   {
     model_->ReorderAfter(icon, icon_before);
     icon->Stick(true);
+
+    // All the icons but the spacer have a new priority now
+    if (icon_before && icon_before->GetIconType() == AbstractLauncherIcon::IconType::SPACER)
+      model_->ReorderAfter(icon_before, icon);
   }
   else
   {
