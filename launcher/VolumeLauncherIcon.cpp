@@ -169,12 +169,14 @@ public:
   {
     if (!volume_->IsMounted())
     {
-      if (opening_)
+      if (!when_mounted_.empty())
       {
         volume_->RaiseMountQuestion(timestamp);
         parent_->EndStarting();
-        return;
       }
+
+      if (opening_)
+        return;
 
       opening_ = true;
     }

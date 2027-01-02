@@ -811,4 +811,30 @@ TEST_F(TestVolumeLauncherIcon, PressBringsTheQuestionToTheFront)
   }
 }
 
+TEST_F(TestVolumeLauncherIcon, PressRaisesTheQuestionOfADrop)
+{
+  ON_CALL(*volume_, IsMounted()).WillByDefault(Return(false));
+  ON_CALL(*volume_, Mount()).WillByDefault(Return());
+  EXPECT_CALL(*volume_, Mount()).Times(1);
+
+  DndData data;
+  data.Fill("file://file1");
+  icon_->AcceptDrop(data);
+  volume_->mount_question.emit();
+
+  EXPECT_CALL(*volume_, RaiseMountQuestion(_)).Times(2);
+
+  for (unsigned long timestamp : {2, 3})
+  {
+    icon_->Activate(ActionArg(ActionArg::Source::LAUNCHER, 0, timestamp, 0, 0));
+    EXPECT_FALSE(icon_->GetQuirk(AbstractLauncherIcon::Quirk::STARTING, 0));
+  }
+
+  // The files are copied, and the drive is opened once
+  EXPECT_CALL(*file_manager_, CopyFiles(_, _, _, _)).Times(1);
+  EXPECT_CALL(*file_manager_, Open(_, _)).Times(1);
+  ON_CALL(*volume_, IsMounted()).WillByDefault(Return(true));
+  volume_->mounted.emit();
+}
+
 }
