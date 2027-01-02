@@ -425,6 +425,62 @@ TEST_F(TestPanelService, ActivateRequest)
   EXPECT_TRUE(called);
 }
 
+struct TestPanelServiceOpenMenu : TestPanelService
+{
+  TestPanelServiceOpenMenu()
+    : object(mock_indicator_object_new())
+    , menu(GTK_MENU(gtk_menu_new()), glib::AddRef())
+    , entry(mock_indicator_object_add_entry(glib::object_cast<MockIndicatorObject>(object), "Hello", "gtk-apply"))
+  {
+    auto* item = gtk_menu_item_new_with_label("Item");
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu.RawPtr()), item);
+    gtk_widget_show(item);
+    entry->parent_object = object;
+    entry->menu = menu;
+    panel_service_add_indicator(service, object);
+
+    glib::String id(g_strdup_printf("%p", entry));
+    panel_service_show_entry(service, id, 0, 10, 10, 1);
+  }
+
+  ~TestPanelServiceOpenMenu()
+  {
+    panel_service_close_active_entry(service);
+    gtk_widget_destroy(GTK_WIDGET(menu.RawPtr()));
+  }
+
+  bool IsOpen()
+  {
+    while (g_main_context_iteration(nullptr, FALSE));
+    return gtk_widget_get_visible(GTK_WIDGET(menu.RawPtr()));
+  }
+
+  glib::Object<IndicatorObject> object;
+  glib::Object<GtkMenu> menu;
+  IndicatorObjectEntry* entry;
+};
+
+TEST_F(TestPanelServiceOpenMenu, ClosedWhenTheEntryIsRemoved)
+{
+  ASSERT_TRUE(IsOpen());
+
+  g_signal_emit_by_name(object, INDICATOR_OBJECT_SIGNAL_ENTRY_REMOVED, entry);
+  // The indicator clears and frees its entry right after this
+  entry->menu = nullptr;
+
+  EXPECT_FALSE(IsOpen());
+}
+
+TEST_F(TestPanelServiceOpenMenu, StaysWhenTheEntryIsBackAtOnce)
+{
+  ASSERT_TRUE(IsOpen());
+
+  g_signal_emit_by_name(object, INDICATOR_OBJECT_SIGNAL_ENTRY_REMOVED, entry);
+  g_signal_emit_by_name(object, INDICATOR_OBJECT_SIGNAL_ENTRY_ADDED, entry);
+
+  EXPECT_TRUE(IsOpen());
+}
+
 struct TestPanelServiceAccessible : TestPanelService
 {
   TestPanelServiceAccessible()

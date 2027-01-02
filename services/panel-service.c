@@ -1322,7 +1322,10 @@ on_removed_idle (PanelService *self)
   for (l = self->priv->removed_entries; l; l = l->next)
     {
       entry = l->data;
-      ensure_entry_menu_is_closed (self, NULL, entry);
+
+      /* The entry may be freed already, only its address can be used here */
+      if (self->priv->last_entry == entry && !self->priv->last_dropdown_entry)
+        panel_service_close_active_entry (self);
 
       g_hash_table_iter_init (&iter, self->priv->panel2entries_hash);
       while (g_hash_table_iter_next (&iter, NULL, &value))
