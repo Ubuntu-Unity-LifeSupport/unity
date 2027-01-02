@@ -1,3 +1,21 @@
+unity (7.7.1+26.04.20260306-0ubuntu3+unity39) resolute; urgency=medium
+
+  * Launcher: a click on the icon of a drive brings its password question to
+    the front when it is hidden behind a window or on another workspace. The
+    question has the name of the drive as its title. (UNITY-20270102-011)
+  * Launcher: an icon that is pressed for longer than a quarter of a second
+    starts its program when the mouse has not been moved. Nothing happened
+    then. To cancel, move away from the icon or press Esc.
+    (UNITY-20270102-013)
+  * When the windows of a program can't be spread out because another program
+    holds the keyboard, the next click tries again. Before, there was no
+    spread until the next login, and compiz could crash later.
+    (UNITY-20270102-014)
+  * Launcher: unplugging a drive while its icon is held with the mouse no
+    longer crashes compiz. (UNITY-20270102-015)
+
+ -- Ubuntu Unity Life Support <mihail.rozshko@gmail.com>  Sat, 02 Jan 2027 14:00:14 +0000
+
 unity (7.7.1+26.04.20260306-0ubuntu3+unity38) resolute; urgency=medium
 
   * Launcher: a program can be pinned by dragging it to the launcher again,
