@@ -350,6 +350,7 @@ private:
   RawPixel icon_size_;
   int dnd_delta_y_;
   int dnd_delta_x_;
+  bool mouse_dragged_;
   int postreveal_mousemove_delta_x_;
   int postreveal_mousemove_delta_y_;
   int launcher_drag_delta_;

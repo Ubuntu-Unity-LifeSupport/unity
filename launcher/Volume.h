@@ -53,6 +53,7 @@ public:
 
   virtual void Eject() = 0;
   virtual void Mount() = 0;
+  virtual void RaiseMountQuestion(uint64_t timestamp) = 0;
   virtual void StopDrive() = 0;
   virtual void Unmount() = 0;
 
@@ -60,6 +61,7 @@ public:
   sigc::signal<void> removed;
   sigc::signal<void> mounted;
   sigc::signal<void> mount_failed;
+  sigc::signal<void> mount_question;
   sigc::signal<void> unmounted;
   sigc::signal<void> ejected;
   sigc::signal<void> stopped;

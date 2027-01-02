@@ -55,6 +55,7 @@ public:
 
   virtual void Eject();
   virtual void Mount();
+  virtual void RaiseMountQuestion(uint64_t timestamp);
   virtual void StopDrive();
   virtual void Unmount();
 

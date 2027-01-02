@@ -208,6 +208,7 @@ protected:
 
 private:
   std::string MatchStringForXids(std::vector<Window> const& windows);
+  bool IsScaleOpen() const;
   void InitiateScale(std::string const& match, int state = 0);
 
   bool CheckWindowIntersection(nux::Geometry const& region, CompWindow* window) const;
@@ -223,7 +224,6 @@ private:
 
   float _coverage_area_before_automaximize;
   bool _spread_state;
-  bool _spread_requested_state;
   bool _spread_windows_state;
   bool _expo_state;
   bool _vp_switch_started;

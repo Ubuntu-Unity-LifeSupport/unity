@@ -92,6 +92,7 @@ public:
     connections_.Add(volume_->removed.connect(sigc::mem_fun(this, &Impl::OnVolumeRemoved)));
     connections_.Add(volume_->mounted.connect(sigc::mem_fun(this, &Impl::OnMounted)));
     connections_.Add(volume_->mount_failed.connect(sigc::mem_fun(this, &Impl::OnMountFailed)));
+    connections_.Add(volume_->mount_question.connect([this] { parent_->EndStarting(); }));
     connections_.Add(devices_settings_->changed.connect([this] { UpdateVisibility(); }));
     connections_.Add(parent_->windows_changed.connect([this] (int) { UpdateVisibility(); }));
   }
@@ -168,6 +169,12 @@ public:
   {
     if (!volume_->IsMounted())
     {
+      if (!when_mounted_.empty())
+      {
+        volume_->RaiseMountQuestion(timestamp);
+        parent_->EndStarting();
+      }
+
       if (opening_)
         return;
 
