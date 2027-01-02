@@ -246,7 +246,9 @@ TEST_F(TestCallWhenReady, AnswerAfterTheLimit)
   Utils::WaitUntilMSec([&] { return program.calls == 1; });
 }
 
-TEST_F(TestCallWhenReady, AnswerAndLimitTogether)
+// The limit comes first here. That the clock is asked before the call matters
+// after a suspend, which a test can't make.
+TEST_F(TestCallWhenReady, NotCalledWhenLoopStoodStill)
 {
   Program program(address);
   program.HoldQuestions();

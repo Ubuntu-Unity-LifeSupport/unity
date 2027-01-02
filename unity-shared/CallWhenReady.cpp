@@ -194,7 +194,7 @@ void CallWhenReady::AskAgain()
 
 void CallWhenReady::Send(std::string const& owner)
 {
-  // The answer and the end of the time limit can be there together.
+  // After a suspend the answer can come before the timer, whose clock stood still.
   if (NowMs() >= deadline_)
   {
     LOG_WARNING(logger) << name_ << " was ready for " << interface_ << "." << method_ << " too late, not called";
