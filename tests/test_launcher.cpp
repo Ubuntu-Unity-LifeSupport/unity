@@ -95,6 +95,18 @@ public:
       return GetActionState() == Launcher::LauncherActionState::ACTION_DRAG_EXTERNAL;
     }
 
+    bool IsIconDragState()
+    {
+      return GetActionState() == Launcher::LauncherActionState::ACTION_DRAG_ICON;
+    }
+
+    bool dragged_icon_painted_away = false;
+
+    void CancelDrag()
+    {
+      drag_window_->drag_cancel_request.emit();
+    }
+
     bool IsActionStateDragCancelled()
     {
       return GetActionState() == Launcher::LauncherActionState::ACTION_DRAG_ICON_CANCELLED;
@@ -104,6 +116,9 @@ public:
     {
       for (auto const& icon : *model_)
       {
+        if (dragged_icon_painted_away && drag_window_ && icon == drag_icon_)
+          continue;
+
         auto const& center = icon->GetCenter(monitor());
 
         int absolute_y = y + offset_y_;
@@ -329,6 +344,128 @@ TEST_F(TestLauncher, DragLauncherIconCancelRestoresIconOrder)
   // Let's wait the drag icon animation to be completed
   Utils::WaitPendingEvents();
   EXPECT_EQ(launcher_->GetDraggedIcon(), nullptr);
+}
+
+struct TestLauncherPress : TestLauncher
+{
+  TestLauncherPress()
+    : icons(AddMockIcons(3))
+    , clicks(0)
+  {
+    for (unsigned i = 0; i < icons.size(); ++i)
+    {
+      auto position = icons[i]->GetCenter(launcher_->monitor());
+      position.y = launcher_->GetIconSize() * (i + 0.5f);
+      icons[i]->SetCenter(position, launcher_->monitor());
+      icons[i]->mouse_click.connect([this] (int, int, unsigned long) { ++clicks; });
+    }
+
+    center = icons[1]->GetCenter(launcher_->monitor());
+  }
+
+  void Press() { launcher_->RecvMouseDown(center.x, center.y, NUX_EVENT_BUTTON1_DOWN, 0); }
+  void Release(int y = 0) { launcher_->RecvMouseUp(center.x, center.y + y, NUX_EVENT_BUTTON1_UP, 0); }
+
+  void Move(int dy)
+  {
+    y_ += dy;
+    launcher_->RecvMouseDrag(center.x, center.y + y_, 0, dy, NUX_STATE_BUTTON1_DOWN, 0);
+  }
+
+  void PressForLong()
+  {
+    Press();
+    Utils::WaitUntilMSec([this] { return launcher_->IsIconDragState(); }, true, 2000);
+    launcher_->dragged_icon_painted_away = true;
+  }
+
+  std::vector<MockMockLauncherIcon::Ptr> icons;
+  nux::Point3 center;
+  int clicks;
+
+private:
+  int y_ = 0;
+};
+
+TEST_F(TestLauncherPress, ShortPressIsAClick)
+{
+  Press();
+  Release();
+  EXPECT_EQ(clicks, 1);
+}
+
+TEST_F(TestLauncherPress, LongPressIsAClick)
+{
+  for (int i = 1; i <= 2; ++i)
+  {
+    PressForLong();
+    EXPECT_NE(launcher_->GetDraggedIcon(), nullptr);
+
+    Release();
+    EXPECT_EQ(clicks, i);
+    EXPECT_EQ(launcher_->GetDraggedIcon(), nullptr);
+    EXPECT_FALSE(launcher_->IsIconDragState());
+  }
+
+  // The next short one is a click of its own
+  Press();
+  EXPECT_FALSE(launcher_->IsIconDragState());
+  Release();
+  EXPECT_EQ(clicks, 3);
+}
+
+TEST_F(TestLauncherPress, ReleaseBeforeTheIconIsPaintedAwayIsAClick)
+{
+  PressForLong();
+  launcher_->dragged_icon_painted_away = false;
+  Release();
+  EXPECT_EQ(clicks, 1);
+}
+
+TEST_F(TestLauncherPress, LongPressOfATremblingHandIsAClick)
+{
+  int index = model_->IconIndex(icons[1]);
+  center.y -= launcher_->GetIconSize() / 2 - 2;
+  EXPECT_CALL(*icons[1], Stick(_)).Times(0);
+  PressForLong();
+
+  for (int dy : {4, -8, 7, -5, 3})
+    Move(dy);
+
+  Release(1);
+  EXPECT_EQ(clicks, 1);
+  EXPECT_EQ(model_->IconIndex(icons[1]), index);
+}
+
+TEST_F(TestLauncherPress, MovedAwayAndBackIsNotAClick)
+{
+  PressForLong();
+  Move(20);
+  Move(-20);
+  Release();
+  EXPECT_EQ(clicks, 0);
+
+  Utils::WaitUntilMSec([this] { return launcher_->GetDraggedIcon(); }, false, 2000);
+  PressForLong();
+  Release();
+  EXPECT_EQ(clicks, 1);
+}
+
+TEST_F(TestLauncherPress, CancelledDragIsNotAClick)
+{
+  PressForLong();
+  launcher_->CancelDrag();
+  ASSERT_TRUE(launcher_->IsActionStateDragCancelled());
+  Release();
+  EXPECT_EQ(clicks, 0);
+}
+
+TEST_F(TestLauncherPress, ReleaseOverAnotherIconIsNotAClick)
+{
+  PressForLong();
+  auto const& other = icons[2]->GetCenter(launcher_->monitor());
+  Release(other.y - center.y);
+  EXPECT_EQ(clicks, 0);
 }
 
 TEST_F(TestLauncher, DragLauncherIconSavesIconOrderIfPositionHasChanged)

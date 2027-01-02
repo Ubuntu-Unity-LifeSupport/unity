@@ -127,6 +127,7 @@ Launcher::Launcher(MockableBaseWindow* parent,
   , icon_size_(DEFAULT_ICON_SIZE + DEFAULT_ICON_SIZE_DELTA)
   , dnd_delta_y_(0)
   , dnd_delta_x_(0)
+  , mouse_dragged_(false)
   , postreveal_mousemove_delta_x_(0)
   , postreveal_mousemove_delta_y_(0)
   , launcher_drag_delta_(0)
@@ -2333,6 +2334,7 @@ void Launcher::ResetMouseDragState()
   SetActionState(ACTION_NONE);
   dnd_delta_x_ = 0;
   dnd_delta_y_ = 0;
+  mouse_dragged_ = false;
   last_button_press_ = 0;
 }
 
@@ -2368,6 +2370,9 @@ void Launcher::RecvMouseDrag(int x, int y, int dx, int dy, unsigned long button_
 
   dnd_delta_y_ += dy;
   dnd_delta_x_ += dx;
+
+  if (nux::Abs(dnd_delta_y_) >= MOUSE_DEADZONE || nux::Abs(dnd_delta_x_) >= MOUSE_DEADZONE)
+    mouse_dragged_ = true;
 
   if (nux::Abs(dnd_delta_y_) < MOUSE_DEADZONE &&
       nux::Abs(dnd_delta_x_) < MOUSE_DEADZONE &&
@@ -2409,7 +2414,12 @@ void Launcher::RecvMouseDrag(int x, int y, int dx, int dy, unsigned long button_
   else if (GetActionState() == ACTION_DRAG_ICON)
   {
     nux::Geometry const& geo = GetAbsoluteGeometry();
-    UpdateDragWindowPosition(geo.x + x, geo.y + y);
+
+    // A trembling hand must not change the order of the icons
+    if (mouse_dragged_)
+      UpdateDragWindowPosition(geo.x + x, geo.y + y);
+    else if (drag_window_)
+      drag_window_->SetBaseXY(geo.x + x - drag_window_->GetBaseWidth() / 2, geo.y + y - drag_window_->GetBaseHeight() / 2);
   }
 
   QueueDraw();
@@ -2654,11 +2664,27 @@ void Launcher::MouseUpLogic(int x, int y, unsigned long button_flags, unsigned l
 
   sources_.Remove(START_DRAGICON_TIMEOUT);
 
-  if (icon_mouse_down_ && (icon_mouse_down_ == launcher_icon))
+  // A long press starts a drag, but without moving it's just a slow click. Once
+  // the dragged icon isn't painted in its place, there's nothing at the pointer.
+  bool slow_click = GetActionState() == ACTION_DRAG_ICON && !mouse_dragged_ &&
+                    (!launcher_icon || launcher_icon == icon_mouse_down_);
+
+  if (icon_mouse_down_ && (icon_mouse_down_ == launcher_icon || slow_click))
   {
     icon_mouse_down_->mouse_up.emit(nux::GetEventButton(button_flags), monitor, key_flags);
 
-    if (GetActionState() == ACTION_NONE)
+    if (slow_click)
+    {
+      // The picture of the icon holds the keyboard. The spread asks for it over
+      // another connection, and it fails if this one has not let it go.
+      HideDragWindow();
+#ifdef USE_X11
+      XSync(nux::GetGraphicsDisplay()->GetX11Display(), False);
+#endif
+      QueueDraw();
+    }
+
+    if (GetActionState() == ACTION_NONE || slow_click)
     {
       icon_mouse_down_->mouse_click.emit(nux::GetEventButton(button_flags), monitor, key_flags);
     }
