@@ -185,6 +185,8 @@ if (GMOCK_LIB AND
                bamf-mock-window.c
                gmockmount.c
                gmockvolume.c
+               ${CMAKE_SOURCE_DIR}/services/panel-indicator-accessible.c
+               ${CMAKE_SOURCE_DIR}/services/panel-indicator-entry-accessible.c
                ${CMAKE_SOURCE_DIR}/services/panel-service.c
               )
 

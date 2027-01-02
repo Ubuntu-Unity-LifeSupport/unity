@@ -95,6 +95,7 @@ on_indicator_entry_removed (IndicatorObject *io, IndicatorObjectEntry *entry, gp
       g_signal_emit_by_name (ATK_OBJECT (pia), "children-changed::remove",
                              count, accessible);
 
+      panel_indicator_entry_accessible_release_entry (PANEL_INDICATOR_ENTRY_ACCESSIBLE (accessible));
       g_object_unref (accessible);
     }
 }

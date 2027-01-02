@@ -37,6 +37,7 @@ struct _PanelIndicatorEntryAccessiblePrivate
   gint                  width;
   gint                  height;
   gboolean              active;
+  gboolean              menu_child;
 };
 
 G_DEFINE_TYPE_WITH_CODE(PanelIndicatorEntryAccessible,
@@ -203,6 +204,31 @@ panel_indicator_entry_accessible_get_entry (PanelIndicatorEntryAccessible *piea)
   return piea->priv->entry;
 }
 
+/* The accessible object of the menu holds a reference to its parent, which is
+ * us, and the menu may outlive the entry. The caller holds a reference to us */
+void
+panel_indicator_entry_accessible_release_entry (PanelIndicatorEntryAccessible *piea)
+{
+  g_return_if_fail (PANEL_IS_INDICATOR_ENTRY_ACCESSIBLE (piea));
+
+  if (piea->priv->entry == NULL)
+    return;
+
+  piea->priv->entry = NULL;
+  piea->priv->active = FALSE;
+
+  if (piea->priv->menu != NULL && piea->priv->menu_child)
+    {
+      AtkObject *child = gtk_widget_get_accessible (GTK_WIDGET (piea->priv->menu));
+
+      if (atk_object_get_parent (child) == ATK_OBJECT (piea))
+        atk_object_set_parent (child, NULL);
+    }
+
+  g_clear_object (&piea->priv->menu);
+  atk_object_notify_state_change (ATK_OBJECT (piea), ATK_STATE_DEFUNCT, TRUE);
+}
+
 /* Implementation of AtkObject methods */
 
 static void
@@ -297,6 +323,7 @@ panel_indicator_entry_accessible_ref_child (AtkObject *accessible, gint i)
     {
       child = gtk_widget_get_accessible (GTK_WIDGET (piea->priv->entry->menu));
       atk_object_set_parent (child, accessible);
+      piea->priv->menu_child = TRUE;
     }
 
   if (child != NULL)
@@ -317,6 +344,12 @@ panel_indicator_entry_accessible_ref_state_set  (AtkObject *accessible)
 
   /* Retrieve state_set from parent_class */
   state_set = ATK_OBJECT_CLASS (panel_indicator_entry_accessible_parent_class)->ref_state_set (accessible);
+
+  if (piea->priv->entry == NULL)
+    {
+      atk_state_set_add_state (state_set, ATK_STATE_DEFUNCT);
+      return state_set;
+    }
 
   atk_state_set_add_state (state_set, ATK_STATE_ENABLED);
   atk_state_set_add_state (state_set, ATK_STATE_FOCUSABLE);

@@ -23,6 +23,8 @@
 #include <UnityCore/Variant.h>
 #include "panel-service.h"
 #include "panel-service-private.h"
+#include "panel-indicator-accessible.h"
+#include "panel-indicator-entry-accessible.h"
 #include "mock_indicator_object.h"
 
 using namespace testing;
@@ -421,6 +423,79 @@ TEST_F(TestPanelService, ActivateRequest)
 
   mock_indicator_object_show_entry(mock_object, entry, 1234);
   EXPECT_TRUE(called);
+}
+
+struct TestPanelServiceAccessible : TestPanelService
+{
+  TestPanelServiceAccessible()
+    : object(mock_indicator_object_new())
+    , mock_object(glib::object_cast<MockIndicatorObject>(object))
+  {}
+
+  IndicatorObjectEntry* AddEntry(glib::Object<GtkMenu> const& menu)
+  {
+    auto* entry = mock_indicator_object_add_entry(mock_object, "Hello", "gtk-apply");
+    entry->parent_object = object;
+    entry->menu = menu;
+    return entry;
+  }
+
+  bool IsDefunct(glib::Object<AtkObject> const& accessible)
+  {
+    glib::Object<AtkStateSet> states(atk_object_ref_state_set(accessible));
+    return atk_state_set_contains_state(states, ATK_STATE_DEFUNCT);
+  }
+
+  glib::Object<AtkObject> Child(glib::Object<AtkObject> const& accessible, int i)
+  {
+    return glib::Object<AtkObject>(atk_object_ref_accessible_child(accessible, i));
+  }
+
+  glib::Object<IndicatorObject> object;
+  glib::Object<MockIndicatorObject> mock_object;
+};
+
+TEST_F(TestPanelServiceAccessible, EntryRemovedAfterItsMenuWasRead)
+{
+  glib::Object<GtkMenu> menu(GTK_MENU(gtk_menu_new()), glib::AddRef());
+  auto* entry = AddEntry(menu);
+  glib::Object<AtkObject> indicator(panel_indicator_accessible_new(object));
+  auto accessible = Child(indicator, 0);
+  ASSERT_EQ(1, atk_object_get_n_accessible_children(accessible));
+  ASSERT_TRUE(Child(accessible, 0));
+  EXPECT_FALSE(IsDefunct(accessible));
+
+  gpointer weak_ptr = accessible.RawPtr();
+  g_object_add_weak_pointer(glib::object_cast<GObject>(accessible), &weak_ptr);
+  mock_indicator_object_remove_entry(mock_object, entry);
+
+  EXPECT_EQ(0, atk_object_get_n_accessible_children(indicator));
+  EXPECT_THAT(panel_indicator_entry_accessible_get_entry(PANEL_INDICATOR_ENTRY_ACCESSIBLE(accessible.RawPtr())), IsNull());
+  EXPECT_EQ(0, atk_object_get_n_accessible_children(accessible));
+  EXPECT_FALSE(Child(accessible, 0));
+  EXPECT_TRUE(IsDefunct(accessible));
+
+  // The menu is still there, and may be for long
+  accessible = nullptr;
+  EXPECT_THAT(weak_ptr, IsNull());
+}
+
+TEST_F(TestPanelServiceAccessible, OtherEntriesStay)
+{
+  glib::Object<GtkMenu> menu1(GTK_MENU(gtk_menu_new()), glib::AddRef());
+  glib::Object<GtkMenu> menu2(GTK_MENU(gtk_menu_new()), glib::AddRef());
+  auto* entry1 = AddEntry(menu1);
+  AddEntry(menu2);
+  glib::Object<AtkObject> indicator(panel_indicator_accessible_new(object));
+  ASSERT_EQ(2, atk_object_get_n_accessible_children(indicator));
+  auto other = Child(indicator, 1);
+
+  mock_indicator_object_remove_entry(mock_object, entry1);
+
+  ASSERT_EQ(1, atk_object_get_n_accessible_children(indicator));
+  EXPECT_EQ(other, Child(indicator, 0));
+  EXPECT_FALSE(IsDefunct(other));
+  EXPECT_EQ(gtk_widget_get_accessible(GTK_WIDGET(menu2.RawPtr())), Child(other, 0));
 }
 
 TEST(TestPanelServiceCompizShortcutParsing, Null)

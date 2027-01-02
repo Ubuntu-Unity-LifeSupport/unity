@@ -51,6 +51,7 @@ GType                 panel_indicator_entry_accessible_get_type (void);
 AtkObject            *panel_indicator_entry_accessible_new (IndicatorObjectEntry *entry);
 
 IndicatorObjectEntry *panel_indicator_entry_accessible_get_entry (PanelIndicatorEntryAccessible *piea);
+void                  panel_indicator_entry_accessible_release_entry (PanelIndicatorEntryAccessible *piea);
 
 G_END_DECLS
 
